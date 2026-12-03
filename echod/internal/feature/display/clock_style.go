@@ -3,6 +3,7 @@
 package display
 
 import (
+	"image/color"
 	"log/slog"
 	"slices"
 	"strings"
@@ -39,6 +40,7 @@ const (
 	styleNixie     = "nixie"
 	styleStack     = "stack"
 	styleOverlap   = "overlap"
+	styleWeather   = "weather"
 )
 
 // clockStyles are the choices, as the screen and Home Assistant name them, with what the config keeps.
@@ -60,6 +62,7 @@ var clockStyles = []struct {
 	{"Nixie", styleNixie},
 	{"Stack", styleStack},
 	{"Overlap", styleOverlap},
+	{"Weather", styleWeather},
 }
 
 func clockStyleIndex() int {
@@ -118,6 +121,8 @@ func clockStyleName(i int) string {
 		return tr("clock_style_stack")
 	case styleOverlap:
 		return tr("clock_style_overlap")
+	case styleWeather:
+		return tr("weather")
 	}
 	return clockStyles[i].label
 }
@@ -220,11 +225,19 @@ type styleFacts struct {
 	rise, set time.Time
 	sunOK     bool
 	days      []hass.Day
+	hours     []hass.Day
 	next      []hass.Event
 	places    []worldPlace
 	// hadToday is today having had an event that is over now, for the Agenda's "nothing else today".
 	hadToday bool
+	// calOrder is the calendars shown, in order, for the Dashboard and the Agenda: a calendar with no
+	// color picked in Home Assistant takes ours by its place among them, as it does in the calendar.
+	calOrder []string
 }
+
+// eventColor is the color of the calendar an event is on, as the calendar and the next-up card draw it,
+// for the dot the Dashboard and the Agenda put beside each event (#667).
+func (f styleFacts) eventColor(e hass.Event) color.RGBA { return calendarColor(f.calOrder, e.Calendar) }
 
 func styleFactsFor(style string, now time.Time) (f styleFacts) {
 	f.kind, f.chosen = style, true
@@ -233,6 +246,7 @@ func styleFactsFor(style string, now time.Time) (f styleFacts) {
 		f.rise, f.set, f.sunOK = home.Get().SunTimes(now)
 	case styleDashboard:
 		f.days = home.Get().Forecast()
+		f.calOrder = home.Get().CalendarSources()
 		f.next = upcomingEvents(now, 8) // the style draws as many as fit above the coming days: 4 on a Show 5, 7 on a Show 8
 		if config.Get().Calendar.DashboardToday {
 			f.next = onlyToday(f.next, now)
@@ -240,9 +254,13 @@ func styleFactsFor(style string, now time.Time) (f styleFacts) {
 			f.hadToday = slices.ContainsFunc(events, func(e hass.Event) bool { return !e.End.After(now) })
 		}
 	case styleAgenda:
+		f.calOrder = home.Get().CalendarSources()
 		f.next = upcomingEvents(now, 8)
 		events, _ := home.Get().EventsOn(now)
 		f.hadToday = slices.ContainsFunc(events, func(e hass.Event) bool { return !e.End.After(now) })
+	case styleWeather:
+		f.days = home.Get().Forecast()
+		f.hours = home.Get().HourlyForecast()
 	case styleWorld:
 		f.places = worldPlaces(config.Get().Screen.WorldClocks)
 	}
@@ -403,5 +421,13 @@ func onlyToday(events []hass.Event, now time.Time) []hass.Event {
 	return out
 }
 
-// clockWords is the time as the words style says it, in the screen's language.
-func clockWords(t time.Time) locale.SaidTime { return locale.SayTime(t, screenLang()) }
+// clockWords is the time as the words style says it, in the screen's language; home's place is
+// looked up only for the languages that count their parts of the day by the sun.
+func clockWords(t time.Time) locale.SaidTime {
+	lang := screenLang()
+	if !locale.NeedsSun(lang) {
+		return locale.SayTime(t, lang)
+	}
+	rise, set, ok := home.Get().SunTimes(t)
+	return locale.SayTimeSun(t, lang, locale.Sun{Rise: rise, Set: set, OK: ok})
+}

@@ -83,6 +83,13 @@ func (r *renderer) styledClock(s scene, style string) {
 	if s.strip && glance {
 		bottom -= r.s(overStripChipHigh + overStripChipGap) // the chips' row over the music strip
 	}
+	// An add-on's card takes the foot as the next-up card does: the style's box ends clear of it, and its
+	// faces fit into what is left.
+	r.cardUp = false
+	if top := r.addonCardTop(s); top > 0 {
+		bottom = min(bottom, top-r.s(14))
+		r.cardUp = true
+	}
 	if style == styleGlow {
 		r.glowGround(s)
 		r.skinBackdrop(s)
@@ -93,7 +100,8 @@ func (r *renderer) styledClock(s scene, style string) {
 	}
 	box := image.Rect(r.margin, r.s(84), r.w-r.margin, bottom)
 	r.cornered = false
-	if align, foot := clockAlign(); foot && cornerStyle(style) {
+	if align, foot := clockAlign(); foot && cornerStyle(style) && r.addonCardTop(s) == 0 {
+		// (With an add-on's card at the foot the style is drawn whole above it, as at the center.)
 		box, r.cornered = r.cornerBox(s, style, align, bottom), true
 	}
 	// The style's box wanders a few pixels as the classic clock does, against the panel keeping a
@@ -122,7 +130,9 @@ func (r *renderer) styledClock(s scene, style string) {
 		r.styleDateUnder(s, box, box.Max.Y-r.s(8))
 	case styleAnalog:
 		r.analogStyle(s, box)
-		corner = r.cornered // in a corner it leaves the weather to the weather corner
+		// In a corner, or in a box too short for its own weather line (an add-on's card has the foot), it
+		// leaves the weather to the weather corner.
+		corner = r.cornered || analogShort(r, box)
 	case styleWords:
 		r.wordsStyle(s, box)
 	case styleSun:
@@ -144,6 +154,9 @@ func (r *renderer) styledClock(s scene, style string) {
 		r.stackStyle(s, box)
 	case styleOverlap:
 		r.overlapStyle(s, box)
+	case styleWeather:
+		r.weatherStyle(s, box)
+		corner = false
 	}
 	if glance {
 		r.glanceStrip(s.glance, s.callButton, s.strip)
@@ -231,6 +244,11 @@ func (r *renderer) bigStyle(s scene, box image.Rectangle) {
 func (r *renderer) analogStyle(s scene, box image.Rectangle) {
 	// In a corner (Clock position) the dial and the words beside it come down together.
 	k, rad := 1.0, float64(min(box.Dy()/2+r.s(20), box.Dx()/4))
+	if analogShort(r, box) {
+		// A box too short for its weather line (an add-on's card has the foot): the weather corner has
+		// the weather, and the dial keeps inside the box, clear of it.
+		k, rad = 0.75, float64(min(box.Dy()/2-r.s(18), box.Dx()/4))
+	}
 	if r.cornered {
 		k, rad = 0.62, float64(min(box.Dy()/2, box.Dx()/5))
 	}
@@ -249,7 +267,7 @@ func (r *renderer) analogStyle(s scene, box image.Rectangle) {
 	r.text(df, date, x, mid+r.s(at(12)), dateColor(dim))
 	r.setDateAt(image.Rect(x, mid-r.s(at(96)), x+max(r.width(day, locale.Weekday(s.now, screenLang())), r.width(df, date)), mid+r.s(at(24))))
 	// In a corner the weather corner at the top has the weather.
-	if line := weatherText(s); line != "" && !r.cornered {
+	if line := weatherText(s); line != "" && !r.cornered && !analogShort(r, box) {
 		wy := mid + r.s(82)
 		ix := x
 		if s.weather.Condition != "" {
@@ -262,6 +280,18 @@ func (r *renderer) analogStyle(s scene, box image.Rectangle) {
 		r.text(r.small, line, ix, wy, dim)
 		r.setWeatherAt(image.Rect(x, wy-r.s(40), ix+r.width(r.small, line), wy+r.s(14)))
 	}
+}
+
+// lineFits is whether a line of f with its baseline at y fits in a style's box, where that matters: over
+// an add-on's card (cardUp), whose top is a little under the box's foot, nothing of the line, its
+// descenders included, may reach the card. Without a card the styles keep their own rules.
+func (r *renderer) lineFits(y int, f font.Face, box image.Rectangle) bool {
+	return !r.cardUp || y+f.Metrics().Descent.Ceil() <= box.Max.Y+r.s(10)
+}
+
+// analogShort is a box too short for the Analog style's own weather line under its date.
+func analogShort(r *renderer, box image.Rectangle) bool {
+	return r.cardUp && box.Min.Y+box.Dy()/2+r.s(96) > box.Max.Y+r.s(20)
 }
 
 // weatherText is the weather's reading and words, as the corner writes them.
@@ -312,8 +342,9 @@ func (r *renderer) dial(now time.Time, cx, cy, rad float64) {
 	r.over.note(image.Rect(int(cx-rad), int(cy-rad), int(cx+rad), int(cy+rad)))
 }
 
-// wordsStyle says the time: "it's seven past two in the afternoon". Everything shrinks together when
-// a timer or a strip at the foot leaves it less height than it was drawn for.
+// wordsStyle says the time: "it's seven past two in the afternoon", or in Spanish "son las nueve y
+// tres de la noche", the hour first because that is the order Spanish says it in. Everything shrinks
+// together when a timer or a strip at the foot leaves it less height than it was drawn for.
 func (r *renderer) wordsStyle(s scene, box image.Rectangle) {
 	said := clockWords(s.now)
 	lead, hour, period := said.Lead(), said.Hour, said.Period
@@ -337,20 +368,70 @@ func (r *renderer) wordsStyle(s scene, box image.Rectangle) {
 	}
 	small := r.styleFace(false, least(44, 32))
 	y := box.Min.Y + r.s(at(44))
-	r.text(small, said.Intro, x, y, dim)
-	if lead != "" {
-		f := fit(true, at(104), lead, room)
+	if said.Intro != "" {
+		r.text(small, said.Intro, x, y, dim)
+	}
+	// The amber hour, the minutes and the part of the day, in the order the language says them:
+	// English "twenty past / two in the afternoon", Spanish "nueve / y tres de la noche" - the
+	// Spanish minutes and part of the day share a line, and when the pair would nearly fill it
+	// with a long part of the day - "y cuarenta y tres de la madrugada" - the part of the day
+	// takes a line of its own. With no minutes it rides beside the hour instead.
+	hourWithPeriod := period != "" && (lead == "" || !said.HourFirst)
+	minutesWithPeriod := period != "" && lead != "" && said.HourFirst
+	splitPeriod := false
+	hourLine := func() {
+		w := room
+		if !said.HourFirst || hourWithPeriod {
+			w = room * 3 / 5
+		}
+		hf := fit(true, at(124), hour, w)
+		y += capHeight(hf) + r.s(at(34))
+		r.text(hf, hour, x, y, dateColor(amber))
+		if hourWithPeriod {
+			pf := fit(false, least(44, 32), period, room-r.width(hf, hour)-r.s(36))
+			r.text(pf, period, x+r.width(hf, hour)+r.s(30), y, dim)
+		}
+	}
+	minutesLine := func() {
+		if lead == "" {
+			return
+		}
+		if !minutesWithPeriod {
+			f := fit(true, at(104), lead, room)
+			y += capHeight(f) + r.s(at(34))
+			r.text(f, lead, x, y, cream)
+			return
+		}
+		mw := r.width(r.styleFace(true, at(104)), lead)
+		pw := r.width(r.styleFace(false, least(44, 32)), period)
+		if mw+r.s(26)+pw > room && pw > room/3 {
+			splitPeriod = true
+			f := fit(true, at(104), lead, room)
+			y += capHeight(f) + r.s(at(34))
+			r.text(f, lead, x, y, cream)
+			pf := fit(false, least(44, 32), period, room)
+			y += capHeight(pf) + r.s(at(26))
+			r.text(pf, period, x, y, dim)
+			return
+		}
+		f := fit(true, at(104), lead, room*3/5)
+		pf := fit(false, least(44, 32), period, room-r.width(f, lead)-r.s(30))
 		y += capHeight(f) + r.s(at(34))
 		r.text(f, lead, x, y, cream)
+		r.text(pf, period, x+r.width(f, lead)+r.s(26), y, dim)
 	}
-	hf := fit(true, at(124), hour, room*3/5)
-	y += capHeight(hf) + r.s(at(34))
-	r.text(hf, hour, x, y, dateColor(amber))
-	if period != "" {
-		pf := fit(false, least(44, 32), period, room-r.width(hf, hour)-r.s(36))
-		r.text(pf, period, x+r.width(hf, hour)+r.s(30), y, dim)
+	if said.HourFirst {
+		hourLine()
+		minutesLine()
+	} else {
+		minutesLine()
+		hourLine()
 	}
-	r.styleDateIn(r.styleFace(false, least(34, 28)), s, x, y+r.s(at(70)), -1, box.Max.X-x)
+	dateGap := 70
+	if splitPeriod {
+		dateGap = 52 // one line more below; the date comes a little closer
+	}
+	r.styleDateIn(r.styleFace(false, least(34, 28)), s, x, y+r.s(at(dateGap)), -1, box.Max.X-x)
 }
 
 // sunStyle is the day's sun: its path from sunrise to sunset across the top, the sun where it is now,
@@ -420,6 +501,11 @@ func (r *renderer) sunStyle(s scene, box image.Rectangle) bool {
 	if ampm != "" {
 		r.text(r.title, ampm, x+r.width(tf, hm)+gap, base, dateColor(amber))
 	}
+	if !r.lineFits(base+r.s(46), r.small, box) {
+		// Too short a box even for the smallest time and its date (an add-on's card has the foot): the
+		// time alone, the date and the weather left out rather than drawn over what is under the box.
+		return true
+	}
 	r.styleDateUnder(s, box, base+r.s(46))
 	line := weatherText(s)
 	light := sunWords(s.now, rise, set)
@@ -427,7 +513,7 @@ func (r *renderer) sunStyle(s scene, box image.Rectangle) bool {
 		line += "  ·  "
 	}
 	line += light
-	if line != "" && base+r.s(88) <= box.Max.Y+r.s(20) {
+	if line != "" && base+r.s(88) <= box.Max.Y+r.s(20) && r.lineFits(base+r.s(88), r.tiny, box) {
 		r.text(r.tiny, line, box.Min.X+(box.Dx()-r.width(r.tiny, line))/2, base+r.s(88), dim)
 		r.setWeatherAt(image.Rect(box.Min.X, base+r.s(60), box.Max.X, base+r.s(100)))
 	}
@@ -444,6 +530,16 @@ func sunWords(now, rise, set time.Time) string {
 		return fmt.Sprintf(tr("ui_daylight_left"), int(left.Hours()), int(left.Minutes())%60)
 	}
 	return fmt.Sprintf(tr("ui_sunset_was_at_s"), clockText(set))
+}
+
+// eventDot draws the dot in an event's calendar color c that the Dashboard and the Agenda put before
+// its name, at x on the line whose baseline is y in face, its middle at the middle of the face's capitals,
+// and is where the name starts after it. It is small beside the name, the size of a lower-case letter,
+// so the list still reads as names and times first.
+func (r *renderer) eventDot(c color.RGBA, x, y int, face font.Face) int {
+	rad := float64(capHeight(face)) * 0.3
+	r.fxDisc(float64(x)+rad, float64(y)-float64(capHeight(face))/2, rad, c, 1)
+	return x + int(2*rad) + r.s(10)
 }
 
 // dashboardStyle is the time with the day's next events beside it and the coming days' weather along
@@ -566,7 +662,10 @@ func (r *renderer) dashboardStyle(s scene, box image.Rectangle) {
 		if hhm != "" {
 			r.text(r.tiny, hhm, col+r.width(r.tiny, day)+r.s(8), y, dim)
 		}
-		r.text(r.tiny, r.clipTo(r.tiny, e.Summary, right-tx), tx, y, cream)
+		// A dot in the event's calendar color before its name, as the Agenda has (#667). It takes part of
+		// the gap after the widest "when", so the names lose as little of their room as can be.
+		nx := r.eventDot(s.style.eventColor(e), tx-r.s(8), y, r.tiny)
+		r.text(r.tiny, r.clipTo(r.tiny, e.Summary, right-nx), nx, y, cream)
 		y += r.s(44)
 	}
 	// The divider, between the time and the events: past the date and the last event, and down to the
@@ -582,7 +681,9 @@ func (r *renderer) dashboardStyle(s scene, box image.Rectangle) {
 	// Without room for the row, today's weather on a line, so the style that leaves out the weather
 	// corner still says what it is outside and still opens the forecast.
 	if !showRow || (s.weather.Temp != "" && !tempShown) {
-		if line := weatherText(s); line != "" {
+		// Where the box is too short for it (an add-on's card has the foot), it is left out rather than
+		// drawn over the date.
+		if line := weatherText(s); line != "" && r.lineFits(base+r.s(100), r.small, box) {
 			y := min(base+r.s(100), box.Max.Y)
 			ix := box.Min.X
 			if s.weather.Condition != "" {
@@ -683,7 +784,7 @@ func dashWhen(e hass.Event, now time.Time) (day, hhm string) {
 // Dashboard, the Agenda and World are pages of their own rather than a clock, and keep the whole
 // screen.
 func cornerStyle(style string) bool {
-	return style != styleDashboard && style != styleAgenda && style != styleWorld
+	return style != styleDashboard && style != styleAgenda && style != styleWorld && style != styleWeather
 }
 
 // cornerPct is the share of the width a style gets in a corner, the most of it the date may take.

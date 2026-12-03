@@ -53,6 +53,9 @@ offers no TLS. For one of those, turn on **Phone without encryption** (a configu
 device, off by default): the device then signs in over plain UDP on port 5060, and calls go without
 SRTP. Turning it on or off signs the device in again at once, which ends a call in progress. While it is off, the device signs in
 with TLS and encrypts calls as before; leave it off for a provider on the internet.
+While a line without encryption is signed in, the device's firewall lets that SIP server, and only it,
+in to the line's port on Wi-Fi, so its calls ring even when it sends them from another port than the
+one the device signed in to.
 
 On a FRITZ!Box: **Telefonie → Telefoniegeräte → Neues Gerät einrichten → Telefon (mit und ohne
 Anrufbeantworter) → LAN/WLAN (IP-Telefon)**. Give it a name, and note the username and password it
@@ -228,7 +231,7 @@ sound, the encryption setting and **Hang up** are the same as for any other call
 Choose a word in **Hang-up word** (the device's microphone settings in Home Assistant) and saying it
 during a call hangs the call up, or declines one ringing here. It is heard on the device, so it works
 with Home Assistant down. It is **None**, off, until chosen. The list has **Stop**, which has the stop
-word do it, and every wake word the device has but the ones chosen as wake words, so one of your own
+word do it (whichever word **Stop word** is set to, setup.md), and every wake word the device has but the ones chosen as wake words, so one of your own
 ("hang up", say) can do it, added the way a wake word of your own is (setup.md).
 
 - A call being placed is never ended this way, only one ringing here or one that is up. The

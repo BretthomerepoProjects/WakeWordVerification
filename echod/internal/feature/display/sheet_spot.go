@@ -48,9 +48,14 @@ func deviceCard(sheetView) (cardView, bool)             { return cardView{}, fal
 func devicePicker(string, sheetView) (pickerView, bool) { return pickerView{}, false }
 func (d *Display) deviceChoose(string, int)             {}
 
-// deviceRowTap is a tap on one of the Spot's own rows, of which it has none (Forget is every
-// device's: forgetRow).
-func (d *Display) deviceRowTap(string, part, int) bool { return false }
+// deviceRowTap is a tap on one of the Spot's own rows (Forget is every device's: forgetRow).
+func (d *Display) deviceRowTap(id string, _ part, _ int) bool {
+	if id == "mutering" {
+		setMuteRingSubtleSaved(d.muteRing, !config.Get().Screen.MuteRingSubtle, d.wake)
+		return true
+	}
+	return false
+}
 
 // swatchStrip is the custom colors row, which the Spot has no use for.
 func (r *paint) swatchStrip(settingRow, int, int, int) {}
@@ -149,6 +154,8 @@ func adaptRows(rows []settingRow, sv sheetView) []settingRow {
 			row.sub = tr("ui_no_sound_at_all")
 		case row.id == "ringvol":
 			row.sub = tr("ui_not_the_music_s")
+		case row.id == "clocktap":
+			row.sub = "" // the Show's line names the deck, which the Spot does not have; the choice says it
 		case row.id == "musicstrip":
 			continue // the strip is the Show's; the round face has no clock page under it to share
 		case row.id == "musiclayout":
@@ -235,9 +242,6 @@ const (
 	spotCardLeft   = 32
 	spotCardRight  = 448
 	spotButtonsY   = 433
-
-	// sheetIdle closes the settings screen nobody is touching.
-	sheetIdle = time.Minute
 )
 
 // sheetFace draws the settings screen: the six categories, a category's card, or a list of choices.
@@ -457,10 +461,12 @@ func (d *Display) sheetGesture(g touch.Gesture) {
 		}
 		switch z.kind {
 		case zoneCat:
-			d.mu.Lock()
-			d.cat, d.sheetGrid, d.picker, d.draft = z.cat, false, "", nil
-			d.cardScroll, d.pickScroll, d.restartArm = 0, 0, time.Time{}
-			d.mu.Unlock()
+			d.tabFirst(z.cat, func() {
+				d.mu.Lock()
+				d.cat, d.sheetGrid, d.picker, d.draft = z.cat, false, "", nil
+				d.cardScroll, d.pickScroll, d.restartArm = 0, 0, time.Time{}
+				d.mu.Unlock()
+			})
 		case zoneDone:
 			d.closeSheet()
 		case zoneAction:
@@ -482,7 +488,7 @@ func (d *Display) sheetGesture(g touch.Gesture) {
 func (d *Display) sheetView(now time.Time) sheetView {
 	d.mu.Lock()
 	st := settings{cat: d.cat, picker: d.picker, cardScroll: d.cardScroll, pickScroll: d.pickScroll,
-		brightness: d.ceiling, auto: d.autoOn, now: now, restartArm: d.restartArm, forgetArm: d.forgetArm, checking: d.checking,
+		brightness: d.ceiling, auto: d.autoOn, now: now, restartArm: d.restartArm, forgetArm: d.forgetArm, forgetInAddr: d.forgetInAddr, forgetInArm: d.forgetInArm, checking: d.checking,
 		folder: d.folder, demo: now.Before(d.demoUntil)}
 	var draft *alarmDraft
 	if d.draft != nil {
@@ -547,14 +553,17 @@ func (d *Display) OpenSheet(name string) bool {
 	if !ok && !grid {
 		return false
 	}
-	// Asked for from Home Assistant or by voice, the rows behind the lock ask for the PIN all the same.
-	d.mu.Lock()
-	d.openSettings()
-	if !grid {
-		d.cat, d.sheetGrid = cat, false
-	}
-	d.mu.Unlock()
-	d.wake()
+	// Asked for from Home Assistant or by voice, the rows behind the lock ask for the PIN all the same,
+	// and so does the screen itself with Ask for the PIN to open Settings on (askFirst).
+	d.askFirstFor(cat, func() {
+		d.mu.Lock()
+		d.openSettings()
+		if !grid {
+			d.cat, d.sheetGrid = cat, false
+		}
+		d.mu.Unlock()
+		d.wake()
+	})
 	return true
 }
 
@@ -567,3 +576,12 @@ func (d *Display) Demo(for_ time.Duration) {
 }
 
 func atNightSubText() string { return tr("night_description_spot") }
+
+func micOffSubText() string { return tr("red_mute_ring_still_shows") }
+
+func muteRingRows() []settingRow {
+	return []settingRow{{
+		id: "mutering", label: tr("subtle_mute_ring"), sub: tr("thin_and_dimmer_red_in_a_dark_room"),
+		kind: ctlToggle, on: config.Get().Screen.MuteRingSubtle,
+	}}
+}

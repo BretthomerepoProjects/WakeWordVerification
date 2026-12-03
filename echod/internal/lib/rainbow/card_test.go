@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/HuskerMinion/techo5/echod/internal/lib/fonts"
 )
 
 // A long answer, about forty seconds of it said, many times the card's four lines.
@@ -77,6 +79,112 @@ func TestAShortAnswerDoesNotScroll(t *testing.T) {
 	a, b := cardAt(t, "Sunny and fourteen degrees.", 0), cardAt(t, "Sunny and fourteen degrees.", 1)
 	if !same(a, b) {
 		t.Error("a short answer is drawn differently as it is said")
+	}
+}
+
+// A very long answer, such as an AI assistant's of a few thousand characters, is laid out to
+// cardMost, the last line ending in an ellipsis, so the card's image stays a few megabytes (about
+// 4.5 MB on a Show 5, against 25 MB for 8000 characters uncut); it still scrolls. On the Show 5's screen, where a line holds the fewest words.
+func TestAVeryLongAnswerIsCutAtTheMostLines(t *testing.T) {
+	g := newGeometry(960, 480)
+	f := Faces{Heard: face(t, 26), Reply: face(t, 34)}
+	huge := strings.Repeat(longReply+" ", 20) // about 8000 characters
+	if got := len(wrapLines(f.Reply, huge, int(cardW*g.k-2*cardPad*g.k), 0)); got <= cardMost {
+		t.Fatalf("the test answer is only %d lines", got)
+	}
+	w := newCardWords(g, f, "tell me everything about the weather", huge, true, "k")
+	if len(w.chars) != cardMost || !w.scrolls() {
+		t.Fatalf("%d lines laid out to scroll, want %d", len(w.chars), cardMost)
+	}
+	if want := float64(cardMost-cardLines) * w.lineH; w.more != want {
+		t.Errorf("%.0f pixels below the window, want %.0f", w.more, want)
+	}
+	last := wrapLines(f.Reply, huge, int(cardW*g.k-2*cardPad*g.k), cardMost)[cardMost-1]
+	if !strings.HasSuffix(last, "…") {
+		t.Errorf("the last line %q has no ellipsis", last)
+	}
+	// The image is the title and cardMost lines, not the whole answer.
+	if h := w.img.Rect.Dy(); float64(h) > float64(cardMost+cardHeard+2)*w.lineH {
+		t.Errorf("the image is %d pixels tall for %d lines of %.0f", h, cardMost, w.lineH)
+	}
+}
+
+// Cutting an answer at cardMost costs the same however long it is: the last line is cut from the word
+// that did not fit on it, not from all the rest. Cut from all the rest, an answer of 9000 characters took
+// most of a second on a fast computer, many on the Show, and this one of 180,000 would run past the
+// test's time limit.
+func TestTheCutCostsTheSameForAnyLength(t *testing.T) {
+	g := newGeometry(960, 480)
+	f := Faces{Heard: face(t, 26), Reply: face(t, 34)}
+	w := int(cardW*g.k - 2*cardPad*g.k)
+	a := wrapLines(f.Reply, strings.Repeat(longReply+" ", 20), w, cardMost)
+	b := wrapLines(f.Reply, strings.Repeat(longReply+" ", 400), w, cardMost)
+	if !slices.Equal(a, b) || len(b) != cardMost || !strings.HasSuffix(b[cardMost-1], "…") {
+		t.Fatalf("cut differently for a longer answer:\n%q\n%q", a[len(a)-1], b[len(b)-1])
+	}
+	// The cut line is what the whole of the rest gave: as much of the line and the next word as fits.
+	whole := wrapLines(f.Reply, strings.Repeat(longReply+" ", 20), w, 0)
+	if !slices.Equal(a[:cardMost-1], whole[:cardMost-1]) {
+		t.Error("the lines over the cut are not the answer's")
+	}
+	rest := strings.Join(whole[cardMost-1:cardMost+3], " ") // three lines past the cut stand for the rest
+	if want := clipLine(f.Reply, rest, w); a[cardMost-1] != want {
+		t.Errorf("the last line is %q, want %q", a[cardMost-1], want)
+	}
+}
+
+// The window on an answer cut at cardMost keeps up with the voice on the screen, frame by frame as Draw
+// moves it, not only in the reckoning: halfway down the lines on the card once the voice is halfway
+// through them, and on the last of them once it is past them, while it says the rest. Gone by the lines
+// on the card alone, it was only a sixth of the way down them once the voice was past them, and got to
+// the end only with the whole answer said.
+func TestTheDrawnWindowOnACutAnswerKeepsUpWithTheVoice(t *testing.T) {
+	g := newGeometry(960, 480)
+	f := Faces{Heard: face(t, 26), Reply: face(t, 34)}
+	heard, huge := "tell me everything about the weather", strings.Repeat(longReply+" ", 20)
+	full := 0
+	for _, l := range wrapLines(f.Reply, huge, int(cardW*g.k-2*cardPad*g.k), 0) {
+		full += len([]rune(l))
+	}
+	kept := 0
+	for _, c := range newCardWords(g, f, heard, huge, true, "k").chars {
+		kept += c
+	}
+	share := float64(kept) / float64(full)
+	if share > 0.5 {
+		t.Fatalf("the lines on the card are %.2f of the answer", share)
+	}
+
+	bg := page(t, 960, 480)
+	dst := image.NewRGBA(bg.Rect)
+	var s Screen
+	start := time.Date(2026, 10, 21, 10, 42, 0, 0, time.UTC)
+	const speak = 20.0 // seconds to the end of the lines on the card, and a little past
+	half := false
+	for n := 0; float64(n)*0.066 < speak+2; n++ {
+		at := float64(n) * 0.066
+		tr := Turn{Phase: "replying", Level: 0.5, Heard: heard, Reply: huge, Said: clamp01((at - 2) / speak * (share + 0.02))}
+		if at < 1.5 {
+			tr = Turn{Phase: "thinking", Heard: heard}
+		}
+		copy(dst.Pix, bg.Pix)
+		s.Draw(dst, start.Add(time.Duration(at*float64(time.Second))), tr, f)
+		w := s.card.cur
+		if w == nil || !w.reply || !w.scrolls() {
+			continue
+		}
+		if !half && tr.Said >= share/2 {
+			half = true
+			if want := float64(cardMost-cardLines) / 2; math.Abs(w.scrollTo-want) > 2 {
+				t.Errorf("halfway through the lines on the card the window is %.2f lines down, want about %.0f", w.scrollTo, want)
+			}
+		}
+	}
+	if !half {
+		t.Fatal("the voice never got halfway through the lines on the card")
+	}
+	if w := s.card.cur; w.scrollTo < float64(cardMost-cardLines)-0.01 {
+		t.Errorf("past the lines on the card the window is %.2f lines down, want %d", w.scrollTo, cardMost-cardLines)
 	}
 }
 
@@ -230,5 +338,61 @@ func BenchmarkCardScroll3(b *testing.B) {
 	for range b.N {
 		s.card.offset = -1
 		s.card.draw(dst, g, when)
+	}
+}
+
+// An answer far past cardMost lines is cut in bounded work, however long it is: the last line was cut
+// from the whole rest of the answer, a rune at a time, which took seconds on a device for an AI
+// assistant's few thousand characters. A single word too long for the line is cut quickly as well.
+func TestAHugeAnswerIsCutQuickly(t *testing.T) {
+	g := newGeometry(960, 480)
+	f := Faces{Heard: face(t, 26), Reply: face(t, 34)}
+	w := int(cardW*g.k - 2*cardPad*g.k)
+	huge := strings.Repeat(longReply+" ", 400) // about 160,000 characters
+	start := time.Now()
+	lines := wrapLines(f.Reply, huge, w, cardMost)
+	link := clipLine(f.Reply, "https://"+strings.Repeat("x", 100000), w)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("cutting took %v", took)
+	}
+	if len(lines) != cardMost || !strings.HasSuffix(lines[cardMost-1], "…") {
+		t.Fatalf("%d lines, the last %q", len(lines), lines[len(lines)-1])
+	}
+	for _, l := range append(lines, link) {
+		if got := fonts.MeasureString(f.Reply, l).Ceil(); got > w {
+			t.Errorf("%q is %d wide, more than %d", l, got, w)
+		}
+	}
+	if !strings.HasSuffix(link, "…") || len(link) < 10 {
+		t.Errorf("the long word was cut to %q", link)
+	}
+}
+
+// Said is a share of the whole answer, and the window goes over the lines shown of it: for an answer
+// cut at cardMost lines the window reaches the last of them when the voice does, not when the voice
+// is done with everything after them as well.
+func TestTheWindowKeepsUpWithTheVoiceOnACutAnswer(t *testing.T) {
+	g := newGeometry(960, 480)
+	f := Faces{Heard: face(t, 26), Reply: face(t, 34)}
+	huge := strings.Repeat(longReply+" ", 20)
+	w := newCardWords(g, f, "tell me everything about the weather", huge, true, "k")
+	shown := len(w.chars) - 1
+	for _, c := range w.chars {
+		shown += c
+	}
+	all := len([]rune(strings.Join(strings.Fields(huge), " ")))
+	if want := float64(all) / float64(shown); math.Abs(w.whole-want) > 1e-9 || w.whole < 2 {
+		t.Fatalf("the answer is %.2f times what is shown, want %.2f", w.whole, want)
+	}
+	end := float64(len(w.chars) - cardLines)
+	if got := scrollFor(w.chars, cardLines, float64(shown)/float64(all)*w.whole); math.Abs(got-end) > 1e-6 {
+		t.Errorf("the voice at the end of the last line shown: %.2f lines down, want %.0f", got, end)
+	}
+	if got := scrollFor(w.chars, cardLines, 0.5*float64(shown)/float64(all)*w.whole); got < end/3 || got > end*2/3 {
+		t.Errorf("the voice half through what is shown: %.2f lines down of %.0f", got, end)
+	}
+	// An answer laid out whole goes by its share as it is.
+	if whole := newCardWords(g, f, "what's the weather tomorrow", longReply, true, "k").whole; whole != 1 {
+		t.Errorf("an answer laid out whole is %.3f times what is shown", whole)
 	}
 }

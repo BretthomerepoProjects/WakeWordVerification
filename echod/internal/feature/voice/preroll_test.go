@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/HuskerMinion/techo5/echod/internal/config"
-	"github.com/HuskerMinion/techo5/echod/internal/feature/wakeword"
 	"github.com/HuskerMinion/techo5/echod/internal/hardware/mic"
 	"github.com/HuskerMinion/techo5/echod/internal/lib/endpoint"
 )
@@ -35,6 +34,13 @@ func (s *sink) Audio(f []byte) error {
 // whether the device decided the speaker had finished.
 func run(t *testing.T, tone config.Tone, cancel bool, pre []int16, frames ...[]int16) (be *sink, ended bool) {
 	t.Helper()
+	return runWith(t, tone, cancel, -1, pre, frames...)
+}
+
+// runWith is run for a turn whose wake sound played chimed before the end of its history (#727),
+// negative for one that chimes as it opens.
+func runWith(t *testing.T, tone config.Tone, cancel bool, chimed time.Duration, pre []int16, frames ...[]int16) (be *sink, ended bool) {
+	t.Helper()
 	config.Use(filepath.Join(t.TempDir(), "state.json"))
 	if err := config.Set().Wake(0).Tone(tone); err != nil {
 		t.Fatal(err)
@@ -49,7 +55,7 @@ func run(t *testing.T, tone config.Tone, cancel bool, pre []int16, frames ...[]i
 		ch <- f
 	}
 	close(ch)
-	c.pump(context.Background(), be, 0, false, false, holdsForTone(0, false), "turn", pre, ch, wakeword.Tones(0, false))
+	c.pump(context.Background(), be, 0, false, false, holdsForTone(0, false), "turn", chimed, 0, pre, ch)
 	for len(c.out) > 0 {
 		_ = (<-c.out)()
 	}
@@ -135,8 +141,12 @@ func TestAConfirmedWakeReachesBackToTheScore(t *testing.T) {
 		if got, want := historyFor(0, false, true, 0, 900*time.Millisecond), 900*time.Millisecond+mic.History; got != want {
 			t.Errorf("tone %v, scored 900 ms ago: history %v, want %v", tone, got, want)
 		}
-		if got := historyFor(0, false, true, 0, time.Minute); got != mic.Confirming {
-			t.Errorf("tone %v, scored a minute ago: history %v, want at most %v", tone, got, mic.Confirming)
+		// Confirmed after the house decided who answers (#685): 2.4 s back, all of it kept.
+		if got, want := historyFor(0, false, true, 0, 2400*time.Millisecond), 2400*time.Millisecond+mic.History; got != want {
+			t.Errorf("tone %v, scored 2.4 s ago: history %v, want %v", tone, got, want)
+		}
+		if got := historyFor(0, false, true, 0, time.Minute); got != mic.Held {
+			t.Errorf("tone %v, scored a minute ago: history %v, want at most %v", tone, got, mic.Held)
 		}
 	}
 }
@@ -316,5 +326,72 @@ func TestASoftRequestAfterTheWakeSoundIsNotCutOff(t *testing.T) {
 	}
 	if _, ended := run(t, config.ToneHA, true, nil, frames...); ended {
 		t.Fatal("a soft request after the wake sound was cut off")
+	}
+}
+
+// A candidate wake confirmed by Home Assistant (#832) reaches mic.ConfirmHistory before the ask, clamped to
+// when the device last spoke or lent the microphones out, and holds endpoint detection across the pre-ask
+// prefix so a pause after the wake word before the ask does not end the turn on the first frame.
+func TestConfirmedCandidateHistoryReachesBeforeTheAskAndHoldsEndpoint(t *testing.T) {
+	w := newWatcher(t, config.OnHA{Confirm: true})
+	if err := config.Set().Wake(0).Tone(config.ToneNone); err != nil {
+		t.Fatal(err)
+	}
+
+	if mic.ConfirmHistory != 1750*time.Millisecond || mic.Held < 4*time.Second {
+		t.Fatalf("ConfirmHistory=%v Held=%v, want 1750ms and >=4s", mic.ConfirmHistory, mic.Held)
+	}
+	asked := w.confirmedWake() // asks at t0, confirms at t0 + 900ms
+	if !w.conversation.opened.Equal(asked) || w.phase != phaseListening {
+		t.Fatalf("opened %v in phase %s, want %v in listening", w.conversation.opened, w.phase, asked)
+	}
+	w.handle(event{kind: evCancel})
+	w.handle(event{kind: evRunEnd})
+	streams.Wait()
+
+	// Next candidate starts only 400 ms after the device finished speaking a reply: pre-ask history clamps
+	// at quietAt instead of reaching back into the device's own speech.
+	w.nextConfirm = time.Time{}
+	w.quietAt = w.at
+	w.at = w.at.Add(400 * time.Millisecond)
+	askedAfterReply := w.at
+	n := nextTurn{slot: 0, woke: true, at: askedAfterReply, continued: true, confirmed: true, candidate: true, peak: 0.72}
+	w.at = askedAfterReply.Add(600 * time.Millisecond)
+	before := mic.ConfirmHistory
+	if since := w.quietSince(); !since.IsZero() {
+		before = min(before, max(n.at.Sub(since), 0))
+	}
+	if before != 400*time.Millisecond {
+		t.Fatalf("clamped pre-ask reach %v, want 400ms since last reply", before)
+	}
+
+	// Endpoint hold over pre-ask prefix: wake word (500ms loud) + 800ms quiet BEFORE the ask, followed by
+	// request speech AFTER the ask, must NOT end the turn on the pre-ask pause.
+	pre := append(voiceAt(5, 1500), voiceAt(8, 20)...) // 1.3s before ask
+	after := voiceAt(5, 1500)                          // 0.5s after ask (still speaking)
+	pre = append(pre, after...)
+	c := &conversation{source: mic.New(), out: make(chan func() error, 1024), events: make(chan event, 64)}
+	be := &sink{}
+	ch := make(chan []int16)
+	close(ch)
+	c.pump(context.Background(), be, 0, false, false, false, "turn", -1, 500*time.Millisecond, pre, ch)
+	for len(c.events) > 0 {
+		if (<-c.events).kind == evSpokeEnd {
+			t.Fatal("pause inside pre-ask history ended the turn while the user was still speaking")
+		}
+	}
+	// Once quiet follows after the ask, the turn ends cleanly.
+	ch2 := make(chan []int16, 1)
+	ch2 <- voiceAt(8, 20)
+	close(ch2)
+	c.pump(context.Background(), be, 0, false, false, false, "turn", -1, 500*time.Millisecond, pre, ch2)
+	ended := false
+	for len(c.events) > 0 {
+		if (<-c.events).kind == evSpokeEnd {
+			ended = true
+		}
+	}
+	if !ended {
+		t.Fatal("quiet after the post-ask request did not end the turn")
 	}
 }

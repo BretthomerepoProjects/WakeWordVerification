@@ -55,6 +55,13 @@ On the device's setup page, **Screen → Deck**:
 Home Assistant can press a button too, with the `deck_press` action
 ([Actions](actions.md#press-a-deck-button)).
 
+### From an app
+
+An app on your computer can read the deck and set its pages through the device's signed remote API
+([The Deck over the API](setup.md#the-deck-over-the-api)). It can set OBS buttons and buttons that open
+an app your computer's Deck agent lists; buttons that press keys, type or run a script are set on the
+setup page only, and the API leaves them as they are.
+
 ## Computer buttons
 
 Buttons can press a shortcut or a media key, type text, open an app or a website, or run a script
@@ -119,6 +126,11 @@ Until then the agent's window says what's missing, and the setup page says it ca
 there yet. macOS also asks the first time the agent goes on the
 network: allow it. All keys work except Print Screen and F21 to F24, which Mac keyboards don't
 have; `cmd` is the Command key.
+
+To keep the agent in the menu bar rather than a Terminal window,
+[TECHO5 Deck for macOS](https://github.com/aptonline/Techo5-Deck-Menu) is a community app (MIT
+licensed, not made by this project) that downloads the agent from this project's releases, checks
+it, starts it with the Mac, and includes a native Deck page and button editor over the remote API.
 
 ### Linux
 

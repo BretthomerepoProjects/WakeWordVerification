@@ -1,0 +1,973 @@
+# The add-on API
+
+An add-on installed from TECHO5's catalog can talk to the device it runs on: answer commands from Home
+Assistant and voice, say words, play short sounds, set timers that ring on the device, keep the screen
+on, have settings of its own on the setup page, add entities to Home Assistant, and play a video or
+audio. This is level 1 of the API (`api1`). Stage 2 (`screen1`) adds a page of the add-on's own and a
+card over the clock, drawn by the daemon from a scene the add-on sends: see
+[Stage 2: the screen](#stage-2-the-screen). Stage 3 (`voice1`) tells an add-on when somebody talks to
+the device, and, only with a capability of its own, what was said (see
+[Stage 3: the voice](#stage-3-the-voice)); and it lets an add-on read the Home Assistant entities it
+lists and ask Home Assistant to run the actions it lists, through the device (see
+[Stage 3: Home Assistant](#stage-3-home-assistant)). The plan it was built from, and the stages after it, are in
+[addon-api-plan.md](addon-api-plan.md).
+
+Everything here is checked by the daemon on every request. An add-on gets only the capabilities its
+catalog entry lists, which the owner saw on the consent screen before ticking the box.
+
+For Go there is a client in [`echod/pkg/addonapi`](../echod/pkg/addonapi), and a fake daemon to test
+against without a device, [`echod/cmd/techo5-addon-fake`](../echod/cmd/techo5-addon-fake), which runs
+the device's own server code.
+
+## Declaring it
+
+`addon.json` says the API level and the capabilities it uses, and declares its commands, settings and
+entities:
+
+```json
+{
+  "id": "meals",
+  "version": "0.1.0",
+  "command": ["meals"],
+  "ports": [],
+  "root": false,
+  "memory_mb": 20,
+  "api": 1,
+  "capabilities": ["commands", "speak", "timers", "settings", "entities"],
+  "commands": [
+    {"name": "next"},
+    {"name": "step", "args": {"to": {"type": "string", "max": 16, "required": true}}}
+  ],
+  "settings": {
+    "fields": [
+      {"key": "address", "label": "Mealie address", "type": "string", "max": 200},
+      {"key": "token", "label": "API token", "type": "secret"}
+    ],
+    "test": true
+  },
+  "entities": [
+    {"domain": "sensor", "id": "step", "name": "Step", "text": true}
+  ]
+}
+```
+
+The catalog entry repeats the level, the capabilities, the commands' names and the entities, and
+requires `api1`:
+
+```json
+{"version": "0.1.0", "requires": ["api1"], "api": 1,
+ "capabilities": ["commands", "speak", "timers", "settings", "entities"],
+ "commands": ["next", "step"], "entities": ["sensor.step"], "...": "the rest as for any version"}
+```
+
+A device that does not speak `api1` skips the version rather than refusing the catalog. A manifest that
+differs from its entry in any of these is refused at install. An update that adds a capability, a
+command or an entity asks for the box again. `mkcatalog -manifest addon.json` checks a manifest as a
+device would.
+
+An add-on that runs as root cannot use the API: the daemon refuses root on the socket, so a root shell
+can't pose as an add-on. The catalog refuses a listing that asks for both.
+
+### Scratch memory (`tmp_mb`)
+
+An unprivileged add-on (`"root": false`) that needs memory-only scratch space larger than or separate
+from the shared `/tmp` (for example browser caches, unpacked archives or shader caches that should
+never touch eMMC) may set `"tmp_mb"` (`1` to `256`) in both `addon.json` and its catalog entry (which
+must include `"tmp1"` in `requires`). While the add-on runs, the daemon mounts a dedicated `tmpfs`
+(`mode=0700,nosuid,nodev,noexec`, owned by the add-on's user and capped at `tmp_mb` MB) at
+`/run/techo5-addons/<id>/tmp`, passes that path in `TECHO5_ADDON_TMP`, counts `memory_mb + tmp_mb`
+against available RAM (and caps simultaneous scratch mounts across running add-ons to a third of
+device RAM), and unmounts and empties the folder whenever the add-on stops.
+
+### Capabilities
+
+Each is one line on the consent screen, word for word:
+
+| Capability | On the consent screen | Ops |
+| --- | --- | --- |
+| `commands` | Adds commands Home Assistant and voice can call: *next, step*. | `command.reply` |
+| `events` | Sends events of its own to Home Assistant. | `event.fire` |
+| `speak` | Says words on this device. | `speak`, `speak.cancel` |
+| `sound` | Plays short sounds on this device. | `sound.play` |
+| `timers` | Sets timers that ring on this device (silent in quiet hours). | `timer.start`, `timer.cancel`, `timer.list` |
+| `keepawake` | Keeps the screen on while you use it. | `awake.hold`, `awake.renew`, `awake.release` |
+| `settings` | Has settings of its own on this page. | `settings.get`, `settings.reply` |
+| `entities` | Adds entities to Home Assistant: *sensor.step*. | `entity.set` |
+| `media` | Plays video and audio from the network on this device. | `media.play`, `media.pause`, `media.resume`, `media.stop`, `media.status` |
+| `screen` | Shows a page of its own under the Add-ons tab, and a small card over the clock, which may stay over the night clock, dimmed. | `scene.set`, `scene.patch`, `screen.open`, `screen.close`, `card.clear`, `image.put`, `image.drop` (stage 2, requires `screen1`) |
+| `screen.hold` | **Holds the screen on its page when Home Assistant asks, with touches going only to its page and swipes nowhere; hold both volume buttons for 5 seconds or use this page to end it.** | `screen.hold`, `screen.release` (requires `screen1` and `hold1`; only beside `screen` and a command or `switch` entity; not on the Dots or the Skylight Calendar 15) |
+| `panel` | **Takes the whole screen to run its own display, receiving touches and playing audio through this device; swipe down from the top edge, hold both volume buttons for 5 seconds, or use this page to leave it.** | `panel.take`, `panel.release`; `panel.state`, `panel.touch`, `panel.key`, `panel.input` events and `audio.sock` (requires `screen1` and `panel1`; only beside `screen`; not on the Dots) |
+| `voice.events` | Knows when somebody talks to this device (listening, thinking, answering), never what is said. | `voice.status`; the `voice` event (stage 3, requires `voice1`) |
+| `voice.transcripts` | **Gets the words of everything said to this device, and its answers, as text: what anyone near it says to it reaches this add-on's code.** | the words in the `voice` event (stage 3, requires `voice1`; only beside `voice.events`) |
+| `ha.read` | **Reads these from Home Assistant, as they change: *light.example, weather.example (its temperature)*.** | `ha.get`; `ha.state` events (stage 3, requires `voice1`) |
+| `ha.call` | **Asks Home Assistant to run these actions, on the entities it reads and no others: *light.turn_on*.** | `ha.call` (stage 3, requires `voice1`) |
+
+`commands`, `settings` and `entities` are declared in `addon.json` exactly when their capability is
+listed, and so are `ha_read` and `ha_call` (below). The `screen.hold` line, the transcripts' line and
+the two Home Assistant lines are drawn in bold, as running as root is, and `screen.hold` and
+`voice.transcripts` are in every screen language's catalog.
+
+### Commands
+
+Each has a name (lowercase letters, digits and underscores, starting with a letter, at most 32) and
+arguments, each a `string` (with `max`, its longest length, at most 1024), a `number` or a `bool`, and
+`required` or not. At most 32 commands with 8 arguments each.
+
+### Settings
+
+| Type | Notes |
+| --- | --- |
+| `string` | `max`: longest length |
+| `secret` | never shown again on the page, never kept in a refused form, never in a backup |
+| `bool` | a box |
+| `number` | `min`, `max`, `step` |
+| `select` | `options` |
+| `entity` | a Home Assistant entity id of one of the `domains` |
+
+At most 16 fields. With `"test": true` the card has a Test button.
+
+### Entities
+
+`sensor` (a number, with `unit`; or words, with `"text": true`), `binary_sensor`, `switch`, `select`
+(with `options`), `button` and `number` (with `min`, `max`, `step`, `unit`), at most 16, each with an
+`id`, a `name` and an `icon` (`mdi:…`) if it likes. Their object ids in Home Assistant are
+`addon_<id>_<entity id>`, the add-on id's dashes as underscores, so `sensor.<device>_addon_meals_step`.
+
+### Home Assistant reads and calls
+
+`ha_read` lists what the add-on reads from Home Assistant, at most 32. Each entry is an entity id
+(`light.example`) or one attribute of an entity (`weather.example:temperature`). Whole domains and
+wildcards are not allowed. `access_token`, `entity_picture` and `entity_picture_local` are never read,
+because they carry a token. `ha_call` lists the actions it may ask Home Assistant to run (`light.turn_on`), at most 16, with
+no wildcard. The catalog entry repeats both, and an update that adds to either asks for the box again.
+
+```json
+"capabilities": ["ha.read", "ha.call"],
+"ha_read": ["light.example", "weather.example:temperature"],
+"ha_call": ["light.turn_on", "light.turn_off"]
+```
+
+Some actions can never be listed, whatever the owner would agree to: every action of `homeassistant`,
+`hassio`, `backup`, `recorder`, `logger`, `system_log`, `auth`, `person`, `cloud`, `shell_command`,
+`python_script`, `pyscript`, `command_line`, `downloader`, `file`, `mqtt`, `zha`, `zwave_js`, `knx`,
+`modbus`, `matter`, `esphome`, `update`, `conversation`, `assist_satellite`, `assist_pipeline` and
+`intent_script`, and also `scene.apply`, `scene.create`, `scene.delete`, `group.set`, `group.remove`,
+`camera.snapshot`, `camera.record` and `media_player.join`. These are Home Assistant itself, its users
+and sign-ins, code and raw device networks, files, this device's own ESPHome actions (and every other
+device's), and actions that act on entities named in their data.
+
+## Connecting
+
+The daemon makes `/run/techo5-addons/<id>/api.sock` before the add-on starts, owned by the add-on's
+user with mode `0600`, in a folder of root's with mode `0711` (the add-on can reach its socket, and
+put nothing beside it), and gives its path in `TECHO5_ADDON_API`. The socket stays through the
+add-on's restarts and goes when it stops.
+
+Who connects is the kernel's word (`SO_PEERCRED`): a user that isn't the add-on's, isn't an installed
+add-on switched on, or is root, is closed at once. The add-on's id comes from that, never from a
+message.
+
+## Framing
+
+Each message, either way, is a 4-byte big-endian length and then that many bytes of UTF-8 JSON, at most
+64 KB. Messages are read strictly: a key that isn't known, a key given twice or in another case, keys
+that aren't lowercase ASCII letters, digits and underscores, more than 256 keys in an object, nesting
+deeper than 32 (a scene nests two for each level of its blocks), or anything after the value refuses
+the message.
+
+| Message | Shape |
+| --- | --- |
+| Request | `{"id": 7, "op": "timer.start", "args": {"name": "rice", "seconds": 600}}` |
+| Response | `{"id": 7, "ok": true, "result": {"id": "local:abc"}}` |
+| Refusal | `{"id": 7, "ok": false, "error": {"code": "denied", "message": "…"}}` |
+| Event | `{"event": "command", "data": {…}}` |
+
+A request's `id` is the add-on's to choose; its response carries it back. A message that can't be read
+at all is answered with id 0.
+
+## Errors
+
+| Code | Means |
+| --- | --- |
+| `bad_request` | the arguments are wrong, or the first request wasn't `hello` |
+| `denied` | the capability for it was not granted |
+| `unknown_op` | no such op at this level |
+| `too_large` | a message, or a field, past its limit |
+| `rate_limited` | past a rate limit |
+| `busy` | a queue is full, a count is reached, or it is quiet hours; for `screen.open`, nobody asked for the page, or another add-on holds the screen; for `screen.hold`, Home Assistant has not just called one of the add-on's commands or switches |
+| `unavailable` | Home Assistant is not connected, or what it needs isn't there; for `ha.call`, also that Home Assistant does not let the device perform actions |
+| `internal` | the device could not do it (the reason stays in the device's log) |
+
+## Limits
+
+- 64 KB a message; one that says it is longer is answered `too_large` and skipped, and one claiming
+  more than 1 MB is hung up on. An `image.put`, from an add-on with the screen, may be up to 352 KB
+  (256 KB of image in base64, and the rest of the request); a connection has one of those read and
+  answered at a time, the next waiting for it.
+- 20 requests a second on a connection, with a burst of 40, counted as each message arrives, before
+  it is read.
+- 4 connections per add-on, 64 requests waiting for their answers on each.
+- Half a message has 5 seconds to arrive in full. An add-on that stops reading what it is sent is
+  disconnected once 128 messages wait for it.
+- 20 requests refused for limits, or that don't read, within a minute disconnect the add-on, and
+  refuse it, for a minute. Its card says so. A header claiming more than 1 MB counts as one.
+- The device's log says each kind of refusal at most once a minute for each add-on; a connection
+  refused while the add-on is disconnected, or has all its connections, says nothing.
+
+## Ops
+
+### hello
+
+The first request on every connection. `args`: `{"api": 1}`, the level the add-on was written for.
+The result:
+
+```json
+{"api": 1, "addon": "meals", "capabilities": ["commands", "speak"],
+ "device": {"family": "show", "board": "cronos", "width": 960, "height": 480, "language": "en", "version": "v1.7.0"},
+ "settings": {"address": "http://mealie.local:9000", "token": "…"}}
+```
+
+`width` and `height` are 0 on a device without a screen. `settings` is there with the `settings`
+capability, secrets and all: they are the add-on's.
+
+### command.reply
+
+Answers a `command` event that has a `call`: `{"call": 3, "ok": true, "text": "Step two: stir."}`, the
+text at most 1024 characters. With `ok` false, `text` is why not, which Home Assistant's action fails
+with.
+
+### event.fire
+
+`{"name": "step_changed", "data": {"step": "3"}}` puts `esphome.techo5_addon` on Home Assistant's bus
+with `addon`, `name` and the data's keys beside them (which may not be `addon` or `name`). The data is
+at most 1 KB as JSON. At most 2 a second.
+
+### speak
+
+`{"text": "…"}`, at most 400 characters, is announced on this device by Home Assistant, as a reminder
+is: in the household's voice, ducking the music, waiting behind a turn, a call or a ring, and stopped
+by the stop word. The add-on's words are said one after another, at most 3 waiting (`busy` past
+that); the result is how many are queued, these included: `{"queued": 2}`. `unavailable` without Home
+Assistant, `busy` in quiet hours.
+
+### speak.cancel
+
+Drops the add-on's words not yet said: `{"dropped": 2}`.
+
+### sound.play
+
+`{"name": "chime"}` plays one of `chime`, `done`, `error` and `tick` over whatever is playing;
+`{"file": "ding.wav"}` plays a WAV among the add-on's extra files, pinned by the catalog: mono, 16-bit
+PCM, 8 to 48 kHz, at most 5 seconds and 512 KB. At most one a second; `busy` in quiet hours.
+
+### timer.start, timer.cancel, timer.list
+
+`timer.start` `{"name": "rice", "seconds": 600}` (more than 0, at most 24 hours; a name of at most 64
+characters) sets one of the device's own timers and answers `{"id": "local:…"}`. It counts down on
+the clock and the ring, shown as the add-on's ("Meals: rice"), rings, and is stopped by the stop word
+and the Stop button. In quiet hours it runs out without a sound. An add-on has at most 8 at once
+(`busy`), starts and cancels them 8 at once and then one every 10 seconds (`rate_limited`), and lists
+(`{"timers": [{"id", "name", "left", "total", "running"}]}`) and cancels (`{"id": "local:…"}`) only
+its own. Its timers stay when it stops or crashes, and are canceled when it is removed. They are not
+written down: after the daemon restarts, `timer.list` is empty and the add-on sets them again.
+
+### awake.hold, awake.renew, awake.release
+
+`awake.hold` `{"seconds": 900}` (at most 30 minutes) keeps the screen from dimming after idle and
+going out for an empty room, and answers `{"handle": "…", "until": "…"}`. `awake.renew`
+`{"handle": "…", "seconds": 900}` makes it last that long from now, and `awake.release`
+`{"handle": "…"}` ends it. A hold ends by itself when its time runs out, its connection drops or the
+add-on stops. At most 4 at once. Night mode and a closed cover still win.
+
+### settings.get, settings.reply
+
+`settings.get` answers `{"values": {…}}`, as saved. `settings.reply` answers a `settings.test`:
+`{"call": 4, "ok": false, "text": "Mealie says the token is wrong"}`, at most 200 characters, which
+the card shows.
+
+### entity.set
+
+`{"id": "step", "state": "Chop the onions"}` sets one of the add-on's entities: a number for a
+sensor (words, at most 255 characters, for a text one), `true` or `false` for a binary sensor or a
+switch, one of a select's options, a number within a number's bounds. A button has no state. At most 5
+a second for each entity, and 5 a second for all of them together; setting the state an entity has
+already costs nothing and is not sent on. States are not saved: set them again after `hello`.
+
+### media.play, media.pause, media.resume, media.stop
+
+`media.play` `{"url": "https://…", "kind": "video", "title": "Step 3", "start_ms": 754000}` plays a
+video full screen (not on a Dot: `unavailable`), or with `"kind": "audio"` audio on the speaker, from
+an http or https address, never from the device itself, loopback or link-local, whatever the name
+resolves to. Optional `"start_ms"` (`0` to `86400000`, `"video"` only) begins a seekable video that
+many milliseconds in; a live stream with no length starts where it is. At most 3 at once, then one
+every 30 seconds. It answers `{"media": "7"}`, the id the `media.state` events of what it started
+carry. `media.pause`, `media.resume` and `media.stop` act on what the add-on started, while it is
+still what plays, and on nothing else (`bad_request`). `media.play` and `media.resume` are `busy` in
+quiet hours, unless called once within 5 seconds of a tap on the add-on's tile, card or page on this
+device's own screen.
+
+### media.status
+
+Answers what the add-on's latest media is doing, as a `media.state` event says it: the latest it
+started that still plays, else how the latest ended, else `{"state": "idle"}` when it has started
+nothing since the daemon started. It never says anything about media the add-on did not start.
+
+## Events
+
+### command
+
+`{"call": 3, "command": "step", "args": {"to": "3"}, "from": "action"}`: a command called from Home
+Assistant, its arguments checked against its declaration. With a `call`, Home Assistant waits up to 4
+seconds for a `command.reply`, and answers with its text; without one (`"from": "button"`, a press of
+the command's button) nothing waits.
+
+### timer
+
+`{"id": "local:…", "name": "rice", "state": "ringing"}`: one of the add-on's timers rang (`ringing`),
+its ring was stopped (`stopped`), or something other than the add-on canceled it (`canceled`). One
+that ran out in quiet hours is `ringing` with `"quiet": true`: it made no sound, and no `stopped`
+follows.
+
+### settings
+
+`{"values": {…}}`: the owner saved new settings on the setup page.
+
+### settings.test
+
+`{"call": 4, "values": {…}}`: the owner pressed Test, with these values in the form (a secret left
+empty is the one saved). Nothing is saved. Answer with `settings.reply` within 10 seconds.
+
+### media.state
+
+What media the add-on started is doing, sent as it changes, with the `media` capability. It is only
+ever about the add-on's own media: never about what else plays, and an add-on whose media something
+else replaced is told `replaced`, not by what.
+
+```json
+{"media": "7", "kind": "video", "state": "playing", "position_ms": 754000, "duration_ms": 7260000}
+{"media": "7", "kind": "video", "state": "stopped", "reason": "device", "position_ms": 761000}
+```
+
+| Field | Means |
+| --- | --- |
+| `media` | `media.play`'s id for it |
+| `kind` | `video` or `audio` |
+| `state` | `buffering` (started, or moved through, and not yet seen or heard), `playing`, `paused`, or `stopped` |
+| `reason` | with `stopped`: `ended` (played to its end), `device` (stopped on the device: its Stop button, the stop word, Home Assistant, the sleep timer, the Video switch), `replaced` (by the add-on's own next `media.play` of that kind, or by anything else), `error` (could not be fetched or played), `addon` (the add-on's own `media.stop`) |
+| `position_ms` | how far into it the device is, in milliseconds, when it can tell |
+| `duration_ms` | how long it is, when it says: a video that has a length; audio and live streams have none |
+
+A change of state is sent within half a second, changes that come together as one event (the latest),
+so at most two a second besides each media's end. While it plays, its position is sent at most every
+10 seconds, and not at all while it is paused. Its end, `stopped`, is sent once, at once, and nothing
+of that media after it: an add-on whose next `media.play` replaced its last hears of that end before
+anything of the next. A video paused because something covers it (a call, a ring) is `paused`, and
+`playing` again when it carries on. The events go to every connection that has said hello; one that
+connects later asks `media.status`.
+
+### entity.command
+
+`{"id": "cooking", "state": true}`, or `{"id": "next", "press": true}` for a button: Home Assistant set
+one of the add-on's entities. The add-on carries it out and sets the state itself with `entity.set`,
+so the entity never says what didn't happen.
+
+## Stage 2: the screen
+
+With the `screen` capability an add-on has a **page** of its own, a tile under the Add-ons tab that
+opens full screen under a name bar, and a **card**, a small one over the clock (at most a third of the
+screen), that may stay over the night clock, drawn in its dim colors. It draws neither: it sends a
+**scene**, a tree of blocks, and the daemon lays it out and draws it in the device's own theme, fonts
+and colors, at the Show 5's, the Show 8's or the Spot's size. No pixels come from the add-on but its
+images.
+
+**Where it shows.** On a Show the drawer (a swipe in from the right edge of the clock) has an
+**Add-ons** tab while an add-on with the screen runs, with a row for each; Open brings its page up. On a
+Spot the ring menu (a long press) has an **Add-ons** item: with one such add-on it opens its page, with
+more a dial of them, each marked by its mark (below). The page fills the screen under the name bar: on a
+Show along the top, with the way out (×) at its end; on a Spot a band across the top of the circle,
+with the way out at the foot. What the scene holds is laid out inside the room left, each block inside
+the room its column, row or card gives it, never drawn over the block beside or below it, over the bar
+or the way out. Where a column has too little room, its gaps narrow and its pictures shrink (to a third
+at the least); a page's column that still has more than its room scrolls, as a list does (a swipe up or
+down on it, a thumb and faded edges while there is more, its blocks cut cleanly at its edges, a tap only
+on what is seen, and a gutter at its right edge for the thumb, which never lies over a block), so
+every button, stepper and toggle on a page can be reached. In a list or a scrolling column, words and
+controls are drawn, and take a finger, only whole: one the view's edge would cut waits until it is
+scrolled fully into view, so the edges never show a sliver of a line; a list's item, with its row's
+picture or icon, is shown all together or not at all; a picture of its own is cut cleanly. A toggle or a
+stepper sharing a row with others keeps its switch or its − number + beside its label, at its own width
+from the start of its share, so it never stands beside the next block as if it were that block's. The card, a glance at
+the clock, does not scroll: what does not fit whole in it is left out (its chip row, say, rather than
+half a chip), and it is as tall as what it keeps, at most a third of the screen. On the page:
+
+- a tap on a button, a chip or a list item with an id sends `touch`, and on a stepper's − or + or a
+  toggle `change`, for what the finger was on: a tap
+  the device read off a drawing of the page from before a change to that block (a new `scene.set`, or a
+  patch of it, of something in it or of something it is in) is not sent, as the page under the finger is
+  no longer the one drawn;
+- a swipe up or down scrolls the list (or the column that has more than its room) under the finger (the
+  first, if it is on none), which the daemon
+  draws with a thumb and faded edges while there is more; a new `scene.set` starts the page's lists at
+  their tops again (a patch leaves them where they are);
+- a swipe right that starts at the left edge is the back gesture (`back`); any other swipe left or
+  right is `swipe`;
+- the way out puts the page away whatever the add-on says, and so does the add-on stopping (or its last
+  connection closing), or the
+  page being left untouched as long as a dashboard opened by hand is (the Dashboard returns setting,
+  10 minutes unless chosen), unless something holds the screen awake (`awake.hold`).
+
+The card sits along the foot of the clock, where Next up is (the Next up card and the glance chips wait
+under it until it goes, and the clock, its date and its timers' line move up clear of it, the clock
+smaller where it must be, as they do for Next up, in every clock style; a style with lines too many for
+the room left, on a Show 5, leaves some out (the Agenda's date, the Sun's date, the Dashboard's weather
+line, the Analog's own weather line, which the weather corner then has), a clock style at the foot is
+drawn above the card as at the center, and on a Spot every face but the classic one, laid out for the
+whole circle, is drawn whole and smaller above the card), as tall as what it holds and never more than a third of the screen, under the
+add-on's name; on a Spot along the foot of the face. Of several add-ons' cards the one set last shows.
+A tap on a chip sends `touch`; a tap anywhere else on the card brings the add-on's page up (and counts as
+somebody asking, below); a swipe across it puts it away (`screen.state` with `dismissed`). It is drawn
+anew at most once a second, and once in five seconds over the night clock, however often the add-on
+sets or patches it: a card patched ten times a second (a changing picture, say) would otherwise keep the
+device drawing the clock all night. The page, which somebody is looking at, is drawn up to 10 times a
+second. Over the
+night clock it is drawn in the clock's dim red, nothing on it brighter than the clock itself, its name
+in the clock's own red so it can always be read, and takes no finger: a touch on a night light is the
+night light's, as everywhere. So its chips are not drawn there (nor a row left empty without them), and
+it never shows something to press that would do nothing.
+
+A version that uses it requires `screen1` beside `api1` in the catalog, and names no Dot, which has no
+screen; the API level in `addon.json` stays 1.
+
+**The icon.** A screen version's catalog entry may have an `icon`, chosen by whoever reviews the
+listing, not by the author: `"icon": "mdi:chef-hat"`, `mdi:` and the name of a
+[Material Design Icons](https://pictogrammers.com/library/mdi/) icon, as Home Assistant names one. It is
+the add-on's mark on its row under the Add-ons tab, its item on the Spot's dial, its page's name bar and
+its card's label; without one the mark is its initials. `mkcatalog` refuses, before it signs, a name
+the device's icon font does not have; a device reading a catalog refuses only any other spelling
+(`hass:`, a bare name, capitals) and an icon on a version without the screen capability, and draws the
+initials for an icon its font lacks, so a catalog signed against a newer font never leaves an older
+device without a catalog. The add-on's name on the name bar, its row and its card is its listing's,
+which `mkcatalog` holds to words with no control character and none that is not seen or reorders words
+(as a scene's words, below); a device draws it without any such character. Nothing in `addon.json` or anything the add-on sends can set or change
+it. It is a field of the version, not of the add-on, so that it rides on `screen1`: every device before
+stage 2 skips such a version whole, where a key it does not know beside the add-on's name would have it
+refuse the whole catalog, and `catalog.json` (format 1) never has it. Like everything else in a version,
+it is fixed once published; a new icon comes with a new version.
+
+```json
+{"version": "0.2.0", "requires": ["api1", "screen1"], "api": 1,
+ "capabilities": ["commands", "screen", "timers"], "icon": "mdi:chef-hat", "...": "the rest as for any version"}
+``` A device without the screen's ops skips the version. On
+a device with no screen for add-ons, every screen op is answered `unavailable`.
+
+**What a page can never do.** The name bar over the page, with the add-on's name and its mark, is the
+daemon's and cannot be hidden or covered: not even by the device's own pill (the microphone off, a lost
+connection), which over a page sits in the name bar beside the way out, the name kept clear of it. The mark is the icon the catalog's reviewer chose for the
+version (below), or without one the add-on's initials; never an icon the add-on picks, which could pass
+for one of the device's own (a padlock, a phone). Nothing in a block names a color, a position or a size in
+pixels: a card is marked with one of the theme's own colors by name, a list section's heading with one of
+six named colors kept readable on the theme, and there is no accept or decline color on anything that can
+be pressed. The PIN pad and everything behind the settings lock, the settings sheet, the setup page's and
+DLNA video's questions, Cast's Accept or Decline, alarm and timer ring screens, the call screens, the
+camera's live view and first-run are the device's: while one is up, an add-on's page and card are not
+drawn and get no touches. That is what keeps a page from passing for a question the device asks.
+
+### Scenes
+
+A scene is one block, the root, holding the rest. Every block has a `type`, and may have an `id`
+(lowercase letters, digits and underscores, starting with a letter, at most 32), unique in its scene,
+by which `scene.patch` replaces it. A block may have only its type's fields; any other is refused, as an
+unknown key is.
+
+| Block | Fields | Notes |
+| --- | --- | --- |
+| `column`, `row` | `children`, `spacing` | top to bottom, start to end |
+| `list` | `sections`: each `{"heading": "…", "color": "…", "items": [blocks]}`, `spacing` | scrolls, which is the daemon's; `spacing` sets the padding around each item (`normal` when omitted); `color` on a heading is one of `amber`, `sky`, `green`, `rose`, `violet`, `teal`, `accent` (the default) or `dim`, kept readable on the theme; no list inside a list; a `row` that is an item may have a picture or an icon at its start (below) |
+| `card` | `children`, `spacing`, `accent` | `accent` is one of the theme's: `accent`, `dim`, `rules` |
+| `text` | `text`, `size`, `bold`, `align`, `max_lines` | `size`: `small`, `body` (the default), `title`, `huge`; `align`: `start`, `center`, `end`; line breaks kept |
+| `image` | `url`, `name` or `data`, `fit` | one of the three; `fit`: `contain` (the default) or `cover` |
+| `button` | `label`, `icon`, an `id` | a tap sends `touch` |
+| `chip` | `label`, `icon`, `selected`, an `id` | a tap sends `touch`; `selected` for a row of tabs, the add-on's to set |
+| `stepper` | `label`, `value`, `min`, `max`, `step`, `unit`, an `id` | a number from `min` to `max` in steps of `step` (1 if none), drawn as − value unit +; a tap on − or + sends `change` |
+| `toggle` | `label`, `on`, an `id` | an on and off switch beside its label; a tap sends `change` |
+| `progress` | `value` or `timer` | `value` from 0 to 1, or `timer`, one of the add-on's own timers by `timer.start`'s id, counted down with the clock's |
+| `divider`, `spacer` | | |
+
+**Steppers and toggles** take a number or a choice without keys. A stepper's `value`, `min` and `max`
+are required, and `step` is 1 unless given; each is finite, at most 1e9 either way and of at most 2
+decimal places, `min` is less than `max`, `value` lies between them, `step` is more than 0, and the range
+holds at most 1000 steps; its `unit` is words of at most 16 characters ("people", "min"). − and + are
+round buttons of a button's size, the one at the end of the range drawn faint and doing nothing. A tap
+on − or + moves the number one step, held to the range, and a tap anywhere on a toggle flips it: the
+device shows the new number or state at once and sends `change` (below). The add-on may patch the block
+to set it otherwise (to refuse 13 servings, say), and what it patches is what shows; a new `scene.set`
+shows what it sets. Both are pressable, so neither is drawn on the card over the night clock, and
+neither counts as a digit key, whatever its label.
+
+**Picked chips.** A chip's `selected` draws it as the theme's picked chip (the accent, as the device's
+own tabs are), never a color of its own. A tap does not pick it: it sends `touch`, and the add-on patches
+the chips of the group, picked and not, so a row of tabs or a single choice is the add-on's to keep.
+
+**A list row's picture or icon.** A `row` that is a list's item may have, at its start, a small square
+picture, by `name` (one put with `image.put`) or `url` (by an image's rules, counted among the page's
+images and its 8 MB), or an `icon` (`mdi:…`; one the device's font does not have is drawn as nothing);
+not both. The row is tapped by its `id` as before. A row anywhere else has neither.
+
+`spacing` is `none`, `small`, `normal` (the default) or `large`. Any child of a row or a column may have
+a `weight`, from 1 to 12: its share of the room the children without one leave. A button or a chip has
+a label, an icon (`mdi:…`, as Home Assistant names one) or both, and must have an `id`. Buttons and
+chips can be tapped, and so can a list's item that has an `id`, as a whole, whatever its type: a row of
+a recipe's picture and name, say. A button or a chip inside such an item is tapped as itself; a tap
+anywhere else on the item sends the item's id.
+
+An image is one of three:
+
+- `name`: one the add-on put on the device with `image.put` under that name (below). This is the way
+  for a photo the add-on has: sent once, shown by every scene that names it. A scene may name one that
+  is not put yet; its place is drawn empty until it is.
+- `url`: fetched by the device, never by the add-on's code, from an http or https address on the LAN or
+  at Home Assistant's own host, with no user or password in it. The rule is held on the address
+  actually dialed, whatever a name resolved to and wherever a redirect led: a private address (10/8,
+  172.16/12, 192.168/16, fc00::/7) or one in 100.64/10, as Tailscale uses, and never the device itself,
+  loopback, link-local or multicast; only the host Home Assistant was given as may be another address.
+  The device's Home Assistant sign-in is never sent with it. It may take 10 seconds and 256 KB; one
+  that fails is tried again after a minute, and its place is drawn empty meanwhile.
+- `data`: a JPEG, a PNG or a WebP's bytes (base64 in JSON), which count toward the scene's 64 KB, so bytes suit
+  an icon; the header is checked when the scene is set.
+
+Each is at most 256 KB and 1280 by 800 pixels, either way up, and the device decodes it away from
+drawing, so a page is drawn at once with the places of images still to come left empty.
+
+```json
+{"type": "column", "children": [
+  {"type": "row", "children": [
+    {"type": "chip", "id": "shopping", "label": "Shopping"},
+    {"type": "chip", "id": "cooking", "label": "Cooking", "selected": true}]},
+  {"type": "text", "id": "step", "text": "Step 2 of 5\nStir the onions", "size": "title", "max_lines": 3},
+  {"type": "image", "url": "http://192.168.1.20:9000/api/media/recipes/1/images/original.webp", "fit": "cover"},
+  {"type": "progress", "id": "timer", "timer": "local:abc"},
+  {"type": "row", "children": [
+    {"type": "button", "id": "back", "label": "Back", "icon": "mdi:arrow-left"},
+    {"type": "spacer", "weight": 1},
+    {"type": "button", "id": "next", "label": "Next", "icon": "mdi:arrow-right"}]}]}
+```
+
+**No PIN pad.** A scene, page or card, with ten or more buttons or chips anywhere in it whose labels
+each read as a single digit is refused (`bad_request`, saying so): that is a PIN pad (the device's own
+has 1 to 9, then back, 0 and OK), and the PIN pad is the device's own. A digit in any script counts
+(fullwidth, Arabic-Indic, circled, Roman numerals), as does a keycap ("1️⃣": variation selectors and the
+enclosing keycap are not counted), a digit in one pair of brackets ("(0)", "[1]"), and a letter or mark
+drawn like one: O, o, Q, D, l, I and |, and the Greek and Cyrillic look-alikes of O and I. A keypad of
+digits is refused too, short of ten: three or more rows, in one column, card or list section, of
+exactly three buttons or chips (spacers and icon-only buttons aside) labeled with one or two characters
+each, six or more of whose keys read as digits in the sense above. So a calculator's digit keys are
+refused; a number pad an add-on needs is a list or chips of other labels ("10", "+1"). A grid of letters,
+emoji, arrows or icons (a remote, a D-pad, a soundboard, a game board) is taken. Labels are otherwise
+free text.
+
+**The card** holds only `column`, `row`, `text` (not `huge`, at most 3 lines and 200 characters),
+`chip`, `progress`, `stepper`, `toggle`, one `image` and `spacer`: at most 12 blocks, 3 deep. Nothing on it scrolls or is a
+button; it is a glance at the clock, and the page is where the add-on is used. A tap on one of its chips
+sends `touch`, and on a stepper's − or + or a toggle `change`; a swipe puts the card away. Of several add-ons' cards the newest shows, and the others
+keep their place behind it.
+
+### Limits
+
+| Limit | |
+| --- | --- |
+| A scene, as JSON | 64 KB, after a patch as well as when set (and a message is 64 KB too) |
+| Blocks | 500 on a page, 12 on a card, every one counted |
+| Depth | 12 on a page, the root being 1, a child one more, a list's item two more than its list; 3 on a card |
+| Words | a text block 1000 characters (200 on a card), a label 40, a heading 64; no control characters (C0, DEL, C1) but a text's line breaks, none that reorder text (U+202A to U+202E, U+2066 to U+2069, U+061C), no format characters (Unicode's Cf: the zero-width characters, U+2060 to U+2064, the soft hyphen, U+180E, U+FEFF, the tag characters), but a zero-width non-joiner or joiner (U+200C, U+200D) between two characters that are seen, as Persian and emoji sequences need; no line or paragraph separator (U+2028, U+2029), and at most 4 combining marks on a character |
+| Digit keys | fewer than 10 buttons or chips in a scene labeled with one digit, or something drawn like one, each; no 3 rows of three keys of one or two characters in one column, card or list section with 6 or more of them digits or drawn like one (a PIN pad's keys, which is the device's own) |
+| Lines | `max_lines` at most 20 (3 on a card) |
+| Images | 32 on a page, 1 on a card; 256 KB and 1280 by 800 pixels each; an address at most 2048 characters |
+| Images kept | 8 MB an add-on, those put and those fetched together, each counted as its pixels at four bytes (or its bytes, when more); 64 put at once |
+| Drawing | the page at most 10 times a second; the card at most once a second, once in 5 seconds over the night clock |
+| Decoding | an add-on's images are decoded for the screen 8 at once, then 2 a second; the rest are drawn empty until their turn |
+| `screen.open`, `screen.hold` | one for each time a person asks (`screen.hold`: only Home Assistant calling a command or switch); 3 at once, then one every 10 seconds |
+
+A scene past a size, a count, a depth or a length is answered `too_large`; any other fault, `bad_request`.
+Either way nothing changes. An add-on may set and patch as fast as its connection allows (20 a second):
+each is checked and kept at once, and what is drawn is the latest, at most 10 times a second, so a
+faster sender's frames are merged, never queued.
+
+### Ops
+
+#### scene.set
+
+`{"on": "page", "scene": {…}}` sets the whole scene of the add-on's page, or with `"on": "card"` its
+card, which shows over the clock at once. A `progress` tied to a timer must name one of the add-on's
+own.
+
+#### scene.patch
+
+`{"on": "page", "id": "timer", "block": {"type": "progress", "timer": "local:def"}}` replaces the block
+of that id, wherever it is in the scene, so a chip's time or a ticked item does not send the page again.
+The new block keeps the id (it may leave it out, and may not give another). The patched scene is held to
+every limit; a patch of an id the scene does not have is `bad_request`.
+
+#### screen.open, screen.close
+
+`screen.open` asks for the add-on's page to be brought up, in answer to somebody: so "start cooking"
+opens the recipe. It is allowed only for 5 seconds after a person asked something of the add-on, which
+is one of its commands sent to it (from Home Assistant, by voice, or by its button), or a tap on its
+tile, its card or one of its blocks; at any other time it is answered `busy`, and nothing is brought
+up. Each time a person asks allows one open: an open that is answered `ok` uses it up, and so does the
+owner putting the page away (the name bar's way out, or the back gesture), so a page somebody just
+closed is not brought straight back. A command counts as somebody asking whoever runs it: a Home
+Assistant automation that runs one of the add-on's commands (a schedule, a sensor) is a request too,
+and its open lights the screen at night like any other. That is the owner's automation, and theirs to
+choose; an add-on cannot run its own commands. Allowed at night, it lifts the night light, as a long press does, since somebody asked for the
+page; and where the night turns the screen off (Screen at night set to off) it turns the screen on for
+the page, as a tap on the dark screen does. Either way the night takes the screen back by its usual
+rules, once the room has been quiet as long as after a touch. It still waits behind whatever is more pressing (a ring, a call, a turn, the settings, any
+screen the device reserves), as the dashboard and Cast do, and `screen.state` says when it is in view.
+`bad_request` with no page set. `screen.close` asks for it to be put away (and ends a `screen.hold` if
+the add-on was holding the screen).
+
+#### screen.hold, screen.release
+
+With `screen.hold` (which requires `hold1` beside `api1` and `screen1` in the catalog, `screen` in
+`capabilities`, and at least one command or `switch` entity so Home Assistant can trigger it; not
+available on the Dots, which have no screen, or on the Skylight Calendar 15, which has no volume buttons
+in TECHO5's device tree to release a held screen), `screen.hold` brings the add-on's page up and holds
+the screen on it:
+
+- It is allowed only within 5 seconds of Home Assistant calling one of the add-on's commands
+  (`command`) or switching one of its `switch` entities (`entity.command`), and uses up that request as
+  `screen.open` does; at any other time — on boot, on a timer, or after a screen tap — it is answered
+  `busy`. `bad_request` with no page set.
+- While held, the daemon's name bar still shows the add-on's mark and name, with no `×` button (nor the
+  round way out at the foot on a Spot); swipes and the Spot's long press for the ring menu go nowhere;
+  taps on the add-on's blocks still send `touch` and `change`; and the page does not close on the idle
+  wait (night dimming still runs by its usual rules).
+- Settings, drawers, cameras, calendars, weather, reminders, announcements, non-critical notifications,
+  pop-ups, Cast, custom screens, the deck and video stay out of the way while the screen is held. Calls,
+  alarm and timer rings, the setup page's let-in, hotel or guest Wi-Fi sign-in, critical notifications
+  and voice turns still show as usual, and return straight to the held page when they finish.
+- `screen.release` lets the hold go and leaves the page up normally (with its close button and idle
+  wait back); `screen.close`, the add-on stopping, its last connection closing, or another add-on taking
+  a hold ends it too.
+- The owner can always end a hold without Home Assistant: hold **Volume Up and Volume Down together for
+  5 seconds** on the device, or press **Release the screen** on the add-on's card on the setup page
+  (where the card notes in bold: "Holding the screen on its page."). Both put the page away and send
+  `screen.state` `{"on": "page", "shown": false}`.
+
+#### panel.take, panel.release
+
+With `panel` (which requires `panel1` beside `api1` and `screen1` in the catalog and `screen` in
+`capabilities`; not available on the Dots, which have no screen), an add-on can run its own display
+server (such as `cage` on DRM/KMS or `Xorg` on `/dev/fb0`) full screen while TECHO5 mixes its sound
+and handles every way out:
+
+- `panel.take` (`{}`) is allowed within 5 seconds of a tap on the add-on's tile, card or page, or one
+  of its Home Assistant commands or `switch` entities, and uses up that request once `panel.take`
+  succeeds. When a command arrives during a voice turn on the device, answer the command first so the
+  device can speak its reply; a `panel.take` answered `busy` (`voice`) while the turn is still active
+  does not use up the 5-second window or a rate-limit token, and the 5-second window restarts when the
+  voice turn returns to `idle`.
+  Before answering, the daemon stops painting, releases DRM master (`techo5-gpu`) or leaves `/dev/fb0`
+  idle, keeps the backlight lit and a keep-awake hold active, and hands `/dev/dri/card*`,
+  `/dev/dri/renderD*` and `/dev/fb0` (`0600`) to the add-on's user.
+- It answers `{"kind": "drm" | "fbdev", "device": "/dev/dri/card0", "render_node": "/dev/dri/renderD128", "connector": "DSI-1", "width": 800, "height": 1280, "rotation": 270, "audio_socket": "/run/techo5-addons/<id>/audio.sock", "audio_rate": 48000, "audio_channels": 2, "inputs": [{"path": "/dev/input/event7", "name": "8BitDo Pro 2", "kind": "gamepad"}]}` and sends `panel.state` `{"active": true}`. On `"drm"`, `rotation` is the Wayland `wl_output` transform (`270` on portrait Echo Show 5 and 8, `90` on Lenovo ThinkSmart View, `0` on landscape panels); on `"fbdev"`, `rotation` is the clockwise rotation in degrees (`90` for Xorg `Rotate "CW"` on portrait Echo Show 5 and 8, `0` on Echo Spot).
+- Built-in touchscreen and button `/dev/input/event*` nodes stay `0600 root:root` in the daemon; calibrated contacts in the upright visible frame (`0..VisibleW-1`, `0..VisibleH-1`) arrive as `panel.touch` `{"id": 0, "phase": "down" | "move" | "up" | "cancel", "x": 120, "y": 80}` (`id` `0..9` identifies each simultaneous finger from `"down"` through `"up"` or `"cancel"`, `0` for a single finger), and a short tap of the Action button arrives as `panel.key` `{"key": "back"}`. Any Bluetooth game controllers or keyboards explicitly paired on the device have their `/dev/input/event*` nodes lent (`0600`) to the add-on's user while `active` is true (`inputs` on `panel.take`, and `panel.input` `{"inputs": […]}` whenever one connects or disconnects mid-session) and reclaimed on release.
+- Connecting to `audio_socket` (`AF_UNIX`, `SOCK_STREAM`, checked by `SO_PEERCRED`) streams raw interleaved `S16_LE`, 48000 Hz, 2-channel PCM (`4` bytes per stereo frame) at unity gain through TECHO5's speaker player, following its volume steps, ducking, quiet hours, Bluetooth sink and wake-word echo reference at exact 48 kHz codec pace.
+- `panel.release` (`{}`) after closing the display nodes restores `0600 root:root`, resets the framebuffer and `techo5-gpu`, repaints TECHO5 and sends `panel.state` `{"active": false, "reason": "addon"}`.
+- Swiping down from the top edge (`y <= 20`, `dy >= 72`: `"gesture"`), holding **Volume Up and Volume Down together for 5 seconds** (`"buttons"`), pressing **Release the screen** on the setup page (`"device"`), starting a voice turn (`"voice"`), or any ringing alarm/timer, doorbell, call, PIN prompt, network sign-in or critical/let-in notice (`"preempted"`) reclaims the panel at once and sends `panel.state` `{"active": false, "reason": "…"}`.
+
+#### image.put, image.drop
+
+`{"name": "photo_1", "data": "…"}` keeps a JPEG, a PNG or a WebP (base64, at most 256 KB and 1280 by 800
+pixels either way up, its header checked) on the device under the name, for image blocks of that
+`name` to show; a put of the name again replaces it, and every scene that shows it is drawn again.
+`{"name": "photo_1"}` to `image.drop` lets it go. Both answer `{"used": 2000000, "budget": 8388608}`:
+how much of its 8 MB the add-on's images take now, each counted as its pixels at four bytes (or its
+bytes, when that is more), which is what it takes decoded.
+
+A put that would take the add-on past 8 MB is refused, `too_large`, and nothing it put is let go to
+make room: drop one first. Images the device fetched by address count toward the same 8 MB, but are
+its own copies, which it can fetch again, so they make room for a put or another fetch, the least
+recently drawn first, but never one the page or the card shows now, nor one drawn in the last 5
+seconds: that would leave a hole in what is on the screen. One let go is not fetched again for 10
+seconds. An image by address with no room left (the page shows more than 8 MB of them) is not kept,
+its place drawn empty, and tried again after a minute, as one that failed is. Images are kept in RAM only, never written to the device's storage, and go with the add-on's
+last connection as its scenes do.
+
+#### card.clear
+
+Takes the add-on's card away from over the clock. It is out of view at once: no tap reaches it, nor a
+card set after it until the device has drawn that one.
+
+### Events
+
+#### touch
+
+`{"id": "next", "on": "page"}`: a tap on one of the add-on's buttons or chips, or on a list's item with
+an id, on its page or its card. Only for what is in view.
+
+#### change
+
+`{"id": "servings", "on": "page", "value": 5}` or `{"id": "warm", "on": "card", "value": true}`: a tap
+that changed one of the add-on's steppers (the number it made it, held to its range and places) or
+toggles (its new state) on its page or its card. One shape for both: `value` is a number for a stepper
+and true or false for a toggle. Only for what is in view, and only off a drawing of the block as it is
+now, as for `touch`. A tap on a stepper or a toggle is a tap on the add-on's block, so, as any such tap,
+it counts as a person asking (`screen.open`); the add-on's patch after it does not.
+
+#### swipe, back
+
+`{"direction": "left"}` or `"right"`: a swipe across the page in view. `back` (no data): the back
+gesture on the page in view. What it does is the add-on's: a step back within its page, or
+`screen.close`. The name bar's own way out is the daemon's, and always leaves.
+
+#### screen.state
+
+`{"on": "page", "shown": true}` (with `"held": true` while the add-on holds the screen): the add-on's
+page came into view, changed its hold while in view, or went out of it (`false`), as when
+the owner leaves it or a ring covers it. A page brought up before the add-on set one (its tile tapped as
+it starts) comes into view the moment it is set. `{"on": "card", "shown": false, "dismissed": true}`: the
+owner swiped the card away; it is gone until the next `scene.set` of the card. Of the card nothing else
+is said: it comes and goes with the clock, and when it is in view would tell an add-on when somebody is
+in the room looking at the clock.
+
+### What stays
+
+Scenes and images are in memory only, the add-on's own: another add-on can neither see nor patch them,
+and touches go only to the add-on whose block was tapped. The device's decoded copies of its images are
+kept under its id and the bytes' SHA-256, so one add-on's image never stands for another's, and go with
+it too. Its page, its card and its images go when its last connection closes,
+when it stops and when it is removed, so a crashed add-on leaves no buttons that nothing answers; it
+sets them again after `hello`. A page that was up is put away then (`screen.state` shown false is not
+sent: the connection it would go to is gone), and does not come back by itself when the add-on connects
+again: the owner opens it again from its tile, or the add-on with `screen.open` in answer to somebody.
+Only a page opened before the add-on had set one (drawn waiting for it) is in view the moment the add-on
+sets it. Its tile is under the Add-ons tab while it runs.
+
+## Stage 3: the voice
+
+With `voice.events` an add-on is told when somebody talks to the device: the `voice` event, each time
+the device's voice goes into another phase of a turn, as the screen's cue follows it. With
+`voice.transcripts` as well, a capability of its own whose line on the consent screen is in bold, the
+same events carry the words heard and the reply, as the device's `esphome.techo5_voice` event gives them
+to Home Assistant. Never audio, by any capability. A version that uses either requires `voice1` beside
+`api1`, so a device before stage 3 skips it; `voice.transcripts` is refused without `voice.events`. The
+voice is on every device, the Dot too.
+
+```json
+{"id": "kitchen", "api": 1, "capabilities": ["voice.events", "voice.transcripts"], "...": "the rest as for any add-on"}
+{"version": "0.2.0", "requires": ["api1", "voice1"], "api": 1, "capabilities": ["voice.events", "voice.transcripts"], "...": "..."}
+```
+
+### voice.status
+
+Answers the phase the device's voice is in now, `{"state": "idle"}` between turns, for an add-on that
+connects in the middle of one. It never carries words, with or without transcripts.
+
+### voice
+
+```json
+{"state": "listening"}
+{"state": "thinking", "heard": "turn on the kitchen light"}
+{"state": "replying", "heard": "turn on the kitchen light", "reply": "Turned on the light"}
+{"state": "idle"}
+```
+
+| Field | Means |
+| --- | --- |
+| `state` | `listening` (a turn opened: the wake word, the button, a follow-up, or a question from Home Assistant), `thinking` (Home Assistant has the words and is working on an answer), `replying` (the answer is being said, or a question Home Assistant asks is), `idle` (the turn is over, however it ended) |
+| `heard` | with `voice.transcripts`: the words heard in this turn, once they are known |
+| `reply` | with `voice.transcripts`: the answer, once it has come |
+
+The phases are the ones the screen's cue shows, in the order the device goes through them; a turn may
+skip one (a turn woken by mistake goes from `listening` to `idle`). An add-on with `voice.events` alone
+is told a phase when it changes, and nothing else. One with transcripts is told the turn's words so far
+with each phase, and again when new words come within a phase (realtime voice can hear more than once);
+`idle` carries none, as the turn is over. The words are those the screen shows, at most 1000 characters
+each. While the device's **Send voice text** switch is off, Home Assistant gets no words of a turn, and
+neither does any add-on: the phases still go.
+
+While an add-on granted transcripts is connected, its card on the setup page says so in bold:
+"Connected, and getting the words said to this device." (or, with Send voice text off, that it gets
+none now).
+
+The events go to every connection that has said hello, in order. The device's voice never waits for an
+add-on: it hands each state over and goes on, and the add-on's events are sent from a queue of their
+own; states that pile up there past 32 (only if the device is starved) let the oldest go, as each says
+the turn so far, and two in a row of the same phase are one, the latest words. Nothing of the voice is
+kept for an add-on, logged or written, so nothing is left behind when it goes.
+## Stage 3: Home Assistant
+
+With `ha.read` an add-on reads the entities and attributes its `ha_read` lists. The device follows them
+over its own ESPHome link, the way it follows the weather for the clock, and tells the add-on as each
+one changes. With `ha.call` it asks Home Assistant to run one of the actions its `ha_call` lists, on
+entities it reads. The call goes through the device's own action path, as a camera button's does. The
+add-on never gets the device's Home Assistant token, its ESPHome key or the link itself: values come
+in, and an answer goes out. A version that uses either requires `voice1` beside `api1` in the catalog.
+The API level stays 1. It works on every device, the Dot too.
+
+Home Assistant runs a device's actions only when **Allow the device to perform Home Assistant actions**
+is on in the device's ESPHome options. Otherwise it puts a line in its own log and a repair, and tells
+the device nothing. So each call asks Home Assistant to answer whether it ran, which Home Assistant
+2025.10 and later do for a device they let perform actions. A call with no answer within 5 seconds, on a
+connection where Home Assistant has never answered one, is taken as the option being off. That call is
+answered `unavailable` with words that name the option. For the next minute the add-on's calls are
+refused at once, without being sent. A new connection to Home Assistant tries again at once, and
+turning the option on reloads the device's entry, which reconnects it. A Home Assistant older than
+2025.10 never answers, so add-on calls are refused there.
+
+### ha.get
+
+`{"entity": "light.example"}`, or with `"attribute": "temperature"` for an attribute, answers the last
+value Home Assistant sent:
+
+```json
+{"entity": "light.example", "state": "on", "known": true}
+```
+
+The entity, or the entity and the attribute, must be listed exactly as `ha_read` lists them
+(`denied` otherwise). Reading a listed attribute does not make the entity's state readable. `known` is
+false, and `state` empty, while nothing has arrived since the device connected to Home Assistant. That
+includes the first minutes after an install, which follow only once Home Assistant reconnects. Values
+are always text, as Home Assistant keeps them: `"on"`, `"21.5"`, `"unavailable"`, and an attribute's
+list as Home Assistant writes it out (`['a', 'b']`). A value longer than 4 KB is cut on a character's
+boundary and carries `"cut": true`.
+
+### ha.call
+
+```json
+{"action": "light.turn_on", "entity_id": ["light.example"], "data": {"brightness_pct": 40, "transition": 2}}
+```
+
+`action` must be in `ha_call` (`denied` otherwise). Each `entity_id` must be an entity in `ha_read`,
+read by its state or an attribute (`denied` otherwise). An action that takes no target, such as a script
+or a notification, is called without `entity_id`. `data` holds at most 16 keys and 1 KB as JSON. Each
+value is a string of at most 256 characters with no control characters, a number, or true or false, and
+reaches Home Assistant as text, which its actions read as they read YAML. Data is never rendered as a
+template. A key that names a target is refused (`bad_request`): `entity_id`, `device_id`, `area_id`,
+`floor_id`, `label_id`, `target`, `entities`, `group_members`, `source_player`, `player`, `players`,
+and any key ending in `_entity_id`, `_device_id`, `_area_id`, `_floor_id`, `_label_id`, `_player` or
+`_players` (such as `tts.speak`'s `media_player_entity_id`). So is a value shaped as an entity id
+(`media_player.kitchen`), under any key, unless the add-on reads that entity. Targets go in
+`entity_id`, held to what the add-on reads.
+
+It answers once Home Assistant says the action ran (`{}`), at most 5 seconds later. If Home Assistant
+refused it (an unknown action, a value it does not take), the answer is `bad_request` with Home
+Assistant's own words, at most 200 characters. The other answers are `unavailable` without Home
+Assistant, `unavailable` when Home Assistant does not let the device perform actions (above), and
+`unavailable` with "the action may still run" when Home Assistant, having answered before, takes longer
+than 5 seconds. A long script is better started with `script.turn_on`, which answers at once, than
+called by its own name, which answers when the script ends. An action's response data is never asked
+for, so nothing of Home Assistant comes back but whether the action ran.
+
+### ha.state
+
+`{"entity": "light.example", "state": "off", "known": true}`, or with `attribute`: one of the add-on's
+entities or attributes changed. It is sent to every connection that has said hello, and each value
+once when it first arrives after Home Assistant connects. Each entity or attribute is sent at most 5
+times a second. A faster one's changes are gathered, and the latest is sent within 200 ms. A connection made later asks `ha.get` for what it missed.
+
+### Limits
+
+| Limit | |
+| --- | --- |
+| `ha_read` | 32 entities and attributes; `ha_call` 16 actions |
+| `ha.call` | 5 at once, then one a second (`rate_limited`); 4 of an add-on's waiting for Home Assistant at once (`busy`); each waits at most 5 seconds, and is let go when its connection closes |
+| Data | 16 keys, 1 KB as JSON, 256 characters a value |
+| `ha.state` | 5 a second for each entity or attribute, the latest kept |
+| A value | 4 KB, cut on a character's boundary and marked `cut` |
+
+## From Home Assistant
+
+The `addon_command` action (`esphome.<device>_addon_command`) calls a command:
+
+```yaml
+action: esphome.kitchen_addon_command
+data:
+  addon: meals
+  command: step
+  args: '{"to": "3"}'
+response_variable: answer
+```
+
+Home Assistant passes every argument on every call, so `args` is `""` for none. The answer is
+`{"text": "…"}`, which a sentence trigger can have the device say. An add-on that is not running
+fails the action with `unavailable`, so a voice command says so rather than nothing happening.
+
+A command sent this way counts as somebody asking something of the add-on, whatever sent it, a
+person, a voice command or an automation: for 5 seconds after it, an add-on with the screen may bring
+its page up (`screen.open`), and at night that lights the screen. An automation that runs an add-on's
+command at 3 a.m. can light the screen at 3 a.m.; that is the owner's choice, made in the automation.
+
+Each command that needs no arguments has a button, `button.<device>_addon_<id>_<command>`. A
+gesture on the device reaches an add-on through an automation: `esphome.techo5_gesture` triggers it,
+and it calls `addon_command`.
+
+## Storage
+
+The daemon writes nothing per message, and logs nothing per message or connection. The socket is on
+`/run`, in RAM. An add-on's settings are written to `/data/techo5-addons/<id>/settings.json` (root's,
+`0600`) only when Save changes them. Its timers, queues, holds, entity states, scenes, what its
+media is doing and the voice's events are in memory only; nothing about `media.state` is logged above
+Debug, and nothing about the voice or a scene at all. What it reads from Home Assistant, and its calls,
+are in memory only too, and logged at Debug at most. Its images, put or fetched, are in memory only too, never written; a fetch that fails
+is said in the log at most once a minute for each add-on.
+
+## The fake daemon
+
+```
+cd echod
+go run ./cmd/techo5-addon-fake -manifest ../path/to/addon.json -- ../path/to/your-addon
+```
+
+It reads `addon.json` as a device would, serves the socket with the device's own server (as yourself,
+not as root), grants every capability the manifest lists, logs every request and what it would have
+done, and takes from the keyboard what a device would send: `command NAME [JSON]`, `press NAME`,
+`entity ID JSON`, `push ID`, `settings JSON`, `test [JSON]`, `stop` and `quit`. `-settings values.json`
+gives it settings to start with, and `-family spot` or `dot` changes the device hello describes (a dot
+refuses the screen, as a Dot does).
+
+Scenes are checked as a device checks them, and each change is said in the log with its size in blocks
+and bytes; `scene page` or `scene card` prints one as it is now. The fake has nothing more pressing to
+show, so `screen.open` brings the page up at once, when it may (within 5 seconds of a command or a
+tap, as on a device), and every card shows as it is set. From the keyboard, `tile` (a tap on the
+add-on's tile, which brings its page up), `touch ID [page|card]`, `swipe left|right`, `back`, `shown page|card on|off` (a ring covering the page,
+say; the add-on is told of its page, and nothing of its card), `change ID VALUE [page|card]` (a tap on a stepper, VALUE the number it makes it, or on a toggle, on or off), `dismiss` (the card swiped away), `close` (the name bar's way out; refused while the add-on holds the
+screen) and `unhold` (ending a `screen.hold`, as holding both volume buttons or pressing Release the
+screen on the setup page does) do what the owner would. `tile` before the add-on has set its page
+brings the waiting page up, and the page is in view as soon as it is set, as on a device.
+
+Somebody talking to the device: `voice listening`, `thinking`, `replying` or `idle` moves the device's
+voice to that phase, `voice heard WORDS` and `voice reply WORDS` give the open turn its words, and
+`voice turn WORDS` runs a whole turn. Each is told to the add-on as a device tells it, the words only to
+one granted `voice.transcripts`.
+
+`-png page.png` draws the page to `page.png` and the card to `page-card.png` each time they change,
+with the device's own layout code, fonts and theme, at the size `-size` names: `show5` (960 by 480),
+`show8` (1280 by 800, the default) or `spot` (480 by 480, the circle's outside black; the default with
+`-family spot`). Images put are drawn as the device draws them, and one by address once the fake has
+fetched it (by the device's rules, from the LAN), which draws the scene again. The name bar says the
+add-on's id, where a device says the name its catalog entry gives it, and the colors are the Show's
+theme; built with `-tags spot`, the fake draws in the Spot's.
+
+Media the add-on plays buffers for a second and then plays, its position moving on as a device's
+does, and `media.state` is sent with the device's own timing. From the keyboard, `media playing`,
+`media paused` or `media buffering`, each with a position in seconds if wanted, `media duration
+SECONDS`, and an end, `media ended`, `media device`, `media replaced` or `media error`, say what it
+does next.
+
+Home Assistant is faked too. `ha ENTITY[:ATTRIBUTE] VALUE` is Home Assistant sending a value the add-on
+reads, which reaches it as `ha.state` and is what `ha.get` answers. Each call the add-on makes is written
+in the log as Home Assistant would get it, and `calls` lists them all. `actions off` makes the fake act as
+a device whose Home Assistant does not let it perform actions, and `actions on`, the default, lets it
+again. In Go, `Client.HAGet` and `Client.HACall` are the ops, and `addonapi.HAStateOf` reads a `ha.state`
+event from `Events`.
+
+In Go, `Client.StartMedia` answers the media's id, `Client.MediaStatus` asks `media.status`, and
+`Client.WatchMedia` has `media.state` events arrive decoded on a channel of their own instead of on
+`Events`. `Client.SetScene`, `PatchScene`, `OpenScreen`, `HoldScreen`, `ReleaseScreen`, `CloseScreen`, `ClearCard`, `PutImage` and `DropImage` are the screen's
+ops, `Client.WatchScreen` has its events arrive decoded on a channel of their own, and `Column`, `Row`,
+`Card`, `List`, `Text`, `Title`, `Button`, `Chip`, `Stepper`, `Toggle`, `Progress`, `Countdown`, `Image`, `ImageNamed`,
+`ImageData`, `Divider` and `Spacer` build blocks; a `change` event's `Number` and `Bool` read its value. `SetScene` checks a scene as the device does before sending it.
+`Client.WatchVoice` has `voice` events arrive decoded on a channel of their own, and `Client.VoiceStatus`
+asks `voice.status`.

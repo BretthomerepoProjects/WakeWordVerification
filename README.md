@@ -41,8 +41,10 @@ generations of each. It replaces Fire OS and Alexa with a small Alpine Linux ima
 turning the Show into a fast, private Home Assistant voice satellite with a touch screen of its own.
 It started on the Show 5, which is where the name comes from.
 
-**Every Echo that can be unlocked now runs it.** The bootloader exploit these devices are opened with,
-[amonet](https://github.com/R0rt1z2/amonet), opens most of these Echos, and saiyaku-athena unlocks the Show 8 2nd gen. All of them run the same daemon:
+**Every Echo with a public unlock now runs it.** [amonet](https://github.com/R0rt1z2/amonet) and
+kamakiri open the 2016–2021 MediaTek Echos, saiyaku-athena opens the Show 8 2nd gen, and
+[firebreak](https://github.com/Gamer92000/firebreak) opens the 2022 Echo Dot 5th gen. All of them run
+the same daemon:
 
 | Device | Model | Repository | Status |
 |---|---|---|---|
@@ -54,10 +56,11 @@ It started on the Show 5, which is where the name comes from.
 | <img src="docs/images/badges/biscuit.png" alt="" width="36" align="absmiddle"> **Echo Dot, 2nd gen** (2016, `biscuit`) | RS03QR | [TECHO5 Dot](https://github.com/HuskerMinion/techo5-dot) | In daily use |
 | <img src="docs/images/badges/radar.png" alt="" width="36" align="absmiddle"> **Echo, 2nd gen** (2017, `radar`) | XC56PY | [TECHO5 Dot](https://github.com/HuskerMinion/techo5-dot#echo-2nd-gen), same release and daemon | Working on one unit |
 | <img src="docs/images/badges/donut.png" alt="" width="36" align="absmiddle"> **Echo Dot, 3rd gen** (2018, `donut`) | D9N29T | [TECHO5 Dot](https://github.com/HuskerMinion/techo5-dot#echo-dot-3rd-gen), same release, its own daemon build | Working on two units |
-| **Echo Input** (2018, `cupcake`) | C1125P | [TECHO5 Dot](https://github.com/HuskerMinion/techo5-dot#echo-input), the Echo Dot 3rd gen's release and daemon build | Experimental, not yet tried on a unit |
+| <img src="docs/images/badges/cupcake.png" alt="" width="36" align="absmiddle"> **Echo Input** (2018, `cupcake`) | C1125P | [TECHO5 Dot](https://github.com/HuskerMinion/techo5-dot#echo-input), the Echo Dot 3rd gen's release and daemon build | Working on one unit |
+| <img src="docs/images/badges/cannoli.png" alt="" width="36" align="absmiddle"> **Echo Dot, 5th gen** (2022, `cannoli`) | C2N6L4 | [TECHO5 Dot](https://github.com/HuskerMinion/techo5-dot#echo-dot-5th-gen), its own daemon build, built per unit from its backup | In daily use on several units |
 | **Android tablets and the Meta Portal**, no unlock | Android 8.0 or later, ARM | [TECHO5 Panel](https://github.com/HuskerMinion/techo5-panel), an app with the same daemon inside ([docs/panel.md](docs/panel.md)) | Tested on a Fire HD 8 (10th gen), a Galaxy Tab S6 Lite and a Meta Portal (2nd gen); other tablets may work |
 
-Every other device amonet opens is a Fire tablet. No Echo made after 2021 has a public unlock.
+Every other device amonet opens is a Fire tablet.
 
 Beyond the Echos and the Panel's tablets, the **Skylight Calendar 15** (150-CAL) runs it too, a wall
 calendar with a 1920x1080 touch screen. TECHO5 puts its own 64-bit mainline kernel and the same daemon on it,
@@ -82,6 +85,15 @@ How it compares with EchoLocal, EchoMuse, echo-dot-assist, Kiosk Satellite and V
 
 The bigger changes of September to November 2026. Every release lists the rest.
 
+- 💾 **About 95% fewer writes to the built-in storage, and add-ons from the setup page** (v1.6.53). Measured
+  on an Echo Show 8 2nd gen, the device went from about 770 MB written a day to about 35 MB: Bluetooth's
+  cache of nearby names lives in memory, the log is saved every few minutes (and at once on a warning),
+  the journal commits once a minute, and wake clips bound for a trainer wait in memory. At the old rate
+  a cheap eMMC could wear out in a few years; at the new one, even by a pessimistic guess, it should
+  outlast the rest of the device by decades. The setup page has an Add-ons card: a signed list, a warning before
+  every install, each add-on run as its own user ([docs/setup.md](docs/setup.md#add-ons)). The first
+  listing, the [Plex player](https://github.com/HuskerMinion/techo5-plex), is installed from it once its
+  next release is listed; until then it is installed by hand.
 - 📞 **Call by wake word, Hang up bar, repeating alarms** (v1.6.28). A wake word can call a phone book
   contact ([#463](https://github.com/HuskerMinion/techo5/pull/463)), calls can keep the page on screen
   with a Hang up bar ([#459](https://github.com/HuskerMinion/techo5/pull/459)), and the Set an alarm
@@ -208,8 +220,8 @@ The bigger changes of September to November 2026. Every release lists the rest.
   to classic AirPlay if a group doesn't play in step. Its firewall ports are open only while the
   AirPlay 2 receiver runs.
 - 🛰️ **NetBird** (v1.6.8). The other way, beside Tailscale, to keep a device in another house in
-  your Home Assistant, with NetBird's own service or your own server. Off until you give it a setup
-  key. [docs/netbird.md](docs/netbird.md)
+  your Home Assistant. No longer built in: it runs as tioan's add-on,
+  [techo5-netbird](https://github.com/tioan/techo5-netbird). [docs/netbird.md](docs/netbird.md)
 - 📶 **Also in v1.6.8.** Home Assistant can connect to Bluetooth devices through a Show, up to three
   at a time, with the new **Bluetooth proxy connections** switch
   ([#184](https://github.com/HuskerMinion/techo5/pull/184)). Weekend nights can have their own hours
@@ -478,12 +490,13 @@ slot system, phone calls, and a minimal Alpine root filesystem in place of Andro
 |  |  |
 |---|---|
 | 🐧 **Real Linux, no Android** | The Show boots straight into a minimal Alpine Linux root filesystem. No Android framework, no Google services, no app store: one daemon drives the microphones, speaker, screen, camera and radios directly. |
-| 🚫 **No Alexa, no Amazon account, no Amazon cloud** | Your voice goes only to *your* Home Assistant, over its encrypted ESPHome API. The Show reaches the internet just for what you use: update checks against this repo, network time, radio streams with their song and cover lookups, the rain radar map, and in the U.S. the National Weather Service's weather alerts. Voice and control keep working with the internet down, as long as your Home Assistant pipeline is local. |
+| 🚫 **No Alexa, no Amazon account, no Amazon cloud** | Your voice goes only to *your* Home Assistant, over its encrypted ESPHome API. The Show reaches the internet just for what you use: update checks against this repo, network time, radio streams with their song and cover lookups, the rain radar map, and the weather alerts (the National Weather Service's in the U.S., MeteoAlarm's in Europe). Voice and control keep working with the internet down, as long as your Home Assistant pipeline is local. |
 | 🎙️ **Two wake words, two assistants** | microWakeWord runs on the device and listens for two wake words at once, each with its own Home Assistant assistant: "Okay Nabu" for a local one and "Hey Jarvis" for a cloud one, say. Each has its own sensitivity, sounds, ring and follow-up. Twelve words come with it ("Alexa", "Okay Nabu", "Hey Jarvis", "Hey Mycroft", "Computer" and more), and you can add your own. Say "stop", with no wake word, to stop an alarm, an answer or the music. Echo cancellation keeps it listening over music. [docs/setup.md](docs/setup.md#two-wake-words-two-assistants) |
 | 🧠 **Voice without Home Assistant, if you want** | Instead of Assist, the device can use your own speech servers (Wyoming: faster-whisper and Piper) and a chat model (llama.cpp, Ollama or anything OpenAI-style). It sets timers and alarms, plays the radio, the news update you ask for (Fox, NPR, ABC or your own) and Music Assistant, changes the volume and calls other devices, and can look things up with SearXNG. Or answer a wake word with a realtime voice at OpenAI, xAI or Gemini, with your own key. [docs/setup.md](docs/setup.md#voice-without-home-assistant) |
 | 🔐 **Secure by default** | SSH is keys-only and off until you turn it on; keys arrive only through Home Assistant. The camera and screen web pages start closed, and a firewall lets in nothing on Wi-Fi but what the device serves. No password logins, not even in rescue. |
+| 💾 **Easy on the flash** | The built-in storage is what wears out first on an old Echo, so TECHO5 keeps what changes often in memory: Bluetooth's name cache, temporary files, wake clips waiting to be sent. It saves its log every few minutes rather than every few seconds. Measured on a Show 8 2nd gen, about 35 MB written a day, roughly 95% less than before v1.6.53. |
 | 🔄 **Updates that can't brick it** | Signed releases install over the air from Home Assistant's update card into the spare of two root filesystem slots, boot on trial, and fall back on their own if the new one doesn't settle. Follow the stable or the dev channel, and let it install on its own between 2 and 5 AM if you like. |
-| 📺 **A screen that's actually useful** | Clock and weather, the conversation as it happens, a glance strip of chips from Home Assistant along the foot of the clock, a calendar, now playing with song, cover art and lyrics, your Home Assistant dashboards, forecasts, a live rain radar, the National Weather Service's alerts (in the U.S.), live cameras from Home Assistant or go2rtc, up to six at once, notifications, timers and alarms, Wi-Fi setup, Home Assistant's to-do and shopping lists, 13 themes, ten fonts, ten languages (five with the whole screen translated, Spanish part of it, and Dutch, Portuguese and Russian the clock and weather), and 15 clock styles you swipe between. Auto-brightness follows the room's light. |
+| 📺 **A screen that's actually useful** | Clock and weather, the conversation as it happens, a glance strip of chips from Home Assistant along the foot of the clock, a calendar, now playing with song, cover art and lyrics, your Home Assistant dashboards, forecasts, a live rain radar, official weather alerts (the National Weather Service's in the U.S., MeteoAlarm's in Europe), live cameras from Home Assistant or go2rtc, up to six at once, notifications, timers and alarms, Wi-Fi setup, Home Assistant's to-do and shopping lists, 13 themes, ten fonts, ten languages (five with the whole screen translated, Spanish part of it, and Dutch, Portuguese and Russian the clock and weather), and 15 clock styles you swipe between. Auto-brightness follows the room's light. |
 | 📅 **A calendar on the screen** | Home Assistant's calendars, or any calendar's own iCal link: a day and a week on their hours, the month, Coming up with the weather, event icons and countdowns, pop-ups for the calendars you choose, and the next event under the clock. [docs/setup.md](docs/setup.md#calendar) |
 | 🖼️ **Your photos, three ways** | From anything Home Assistant's media library can browse (its media folder, network shares, Immich), from Immich directly (an album, favorites, dates, a person), or kept on the device from the setup page. Behind the clock or as a screensaver, whole photos with blurred sides, two tall ones side by side, with date and place. [docs/setup.md](docs/setup.md#2-photos) |
 | 🏠 **The whole house, even with Home Assistant down** | Announce to every device, in typed words or your own voice. Call one device from another, with an optional Drop In. Only the nearest device answers a wake word, on by default once the devices share a house word. Settings stay in step between the devices you pick. All of it goes device to device, signed with a house word you set. [docs/phone.md](docs/phone.md#calling-another-device-in-the-house), [docs/actions.md](docs/actions.md#announce-to-the-house) |
@@ -492,6 +505,7 @@ slot system, phone calls, and a minimal Alpine root filesystem in place of Andro
 | 🎬 **Videos on the screen** | An address from Home Assistant's `play_video` action, or a video from a DLNA app or media server (BubbleUPnP, Jellyfin, Plex, Windows' Cast to device), plays full screen with its sound, on the Show and the Spot. H.264 at 720p plays best. Off until you turn it on, and a DLNA video from a new address asks on the screen first. [docs/video.md](docs/video.md) |
 | 📻 **Weather and radio with no setup** | A new Show uses the forecast every Home Assistant has, and lists the radio stations near home from Home Assistant's Radio Browser. Pick another weather entity (your own station, say) on the screen, and keep your own favorite stations too. |
 | ⏰ **Alarms that ring on their own** | Set on the screen, by Home Assistant, or followed from its helpers; they ring from the Show's own clock even when Home Assistant is down. Snooze included, and the screen can wake you with a sunrise before the sound. |
+| 📲 **Cast from your phone** | Share a YouTube video, a file, or your whole screen from an Android phone ([TECHO5 Cast](https://github.com/asmsaifs/techo5-cast)) and it plays on the Show, picture and sound, encrypted and with no server between. Off until you turn it on, paired by a QR code on the screen, and the Show asks before a phone casts. [How it works](docs/cast.md). |
 | 🎧 **Bluetooth, rebuilt** | Earbuds and speakers over A2DP, plus a Home Assistant Bluetooth proxy, on a kernel rebuilt with Bluetooth from the LineageOS source. |
 | 📞 **A speakerphone again** | Calls through your own SIP provider: "call Alex" by voice, calls that ring on the screen, calls between your own devices, and a help call that alerts your phones and dials people in turn. Encrypted end to end to the provider, and off until you sign it in. [docs/phone.md](docs/phone.md) |
 | 👶 **A baby monitor** | A private link plays the room's sound live in a phone's browser, on the Show, the Spot and the Dot. Off until you turn it on; the screen (or the Dot's light ring) shows when someone is listening, and the mute switch stops it. [docs/setup.md](docs/setup.md#the-baby-monitor) |
@@ -567,9 +581,11 @@ pipeline, so misheard words are mostly down to the speech to text you have set u
 mics. There's echo cancellation too, so it can hear you over its own music.
 
 You can tune a lot of it from Home Assistant: **Microphone gain**, **Microphone mixing** (all
-averaged, center mic only, delay and sum, or beamformer), **Microphone noise reduction**,
-**Microphone echo cancellation** and the **Wake word threshold**. The defaults are what worked best
-in my testing, but every room is different.
+averaged, center mic only, delay and sum, or beamformer), **Microphone leveling** (the automatic gain),
+**Microphone noise reduction**, **Microphone echo cancellation** and the **Wake word threshold**. The
+defaults are what worked best in my testing, but every room is different.
+[Microphone settings](docs/setup.md#microphone-settings) says what each one does, its range and its
+default.
 
 If the device's own models don't hear your voice well, Home Assistant's wake word engine
 (openWakeWord, say) can listen alongside it, or only check the wakes the device wasn't sure of:
@@ -679,8 +695,10 @@ the backup. Every step: **[docs/install-skylight.md](docs/install-skylight.md)**
   [wakesmith](https://github.com/HuskerMinion/wakesmith), or by hand in any language.
 - [CONTRIBUTING.md](CONTRIBUTING.md): reporting problems, trying a build on your device, and pull requests.
 - [Add-ons others have made](docs/external-asp.md#add-ons-others-have-made): extras made and kept by
-  their authors, not by TECHO5, that run from userdata and outlast updates. Making one of your own:
-  [running something at boot](docs/setup.md#running-something-of-your-own-at-boot).
+  their authors, not by TECHO5, that run from userdata and outlast updates. Those in TECHO5's catalog are
+  installed from the setup page ([Add-ons](docs/setup.md#add-ons)). Making one of your own:
+  [running something at boot](docs/setup.md#running-something-of-your-own-at-boot), and
+  [getting it listed](docs/setup.md#getting-an-add-on-listed).
 
 ## Sister projects
 
@@ -744,15 +762,17 @@ table are photos from Wikimedia Commons; who took each one, and its license, is 
 - [Home Assistant](https://www.home-assistant.io/) and [ESPHome](https://esphome.io/): Assist, the
   native API, and the reason to build any of this.
 - [Music Assistant](https://www.music-assistant.io/) and [Sendspin](https://github.com/Sendspin/sendspin-go).
-- [Radio Browser](https://www.radio-browser.info/), through Home Assistant's integration, for stations
-  near home.
+- [Radio Browser](https://www.radio-browser.info/), through Home Assistant's integration or
+  directly, for stations near home.
 - The rain map and weather alerts: the U.S. [National Weather Service](https://www.weather.gov/) for
   the radar and the [alerts](https://www.weather.gov/documentation/services-web-api) (public domain),
   with the radar's map tiles from the [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/)
   at Iowa State University; [RainViewer](https://www.rainviewer.com/api.html) for the radar outside the
   U.S.; NASA's [GIBS](https://www.earthdata.nasa.gov/engage/open-data-services-software/earthdata-developer-portal/gibs-api)
-  for the Blue Marble map and NOAA's GOES satellites' clouds; and
-  [GeoNames](https://www.geonames.org/) (CC BY 4.0) for the town names.
+  for the Blue Marble map and NOAA's GOES satellites' clouds;
+  [GeoNames](https://www.geonames.org/) (CC BY 4.0) for the town names; and
+  [MeteoAlarm](https://meteoalarm.org) (EUMETNET, terms equivalent to CC BY 4.0) for the alerts in
+  Europe and the outlines of its warning regions.
 - [Alpine Linux](https://alpinelinux.org/), BusyBox, Dropbear, wpa_supplicant, [BlueZ](https://www.bluez.org/),
   [bluez-alsa](https://github.com/arkq/bluez-alsa) (arkq), and
   [webrtc-audio-processing](https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing).

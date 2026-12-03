@@ -83,9 +83,29 @@ have no SFTP server, which `scp` uses by default since OpenSSH 9, so `-O` asks f
 
 ```
 DEVICE=192.168.x.y   # the device's IP address
-scp -O bin/echod-arm root@$DEVICE:/tmp/echod-test
-ssh root@$DEVICE 'mount --bind /tmp/echod-test /usr/local/bin/techo5 && killall techo5'
+scp -O bin/echod-arm root@$DEVICE:/run/echod-test
+ssh root@$DEVICE 'mount --bind /run/echod-test /usr/local/bin/techo5 && killall techo5'
 ```
+
+It goes in `/run`, which is memory, root's alone and not capped, rather than `/tmp`: `/tmp` is bounded
+at 32 MB, which is less than a daemon, and anyone on the device can write to it.
+
+The Echo Dot 5th gen (2022, `cannoli`) has a build of its own, `-tags dot,cannoli` (the MT8519's capture
+off UL9 on card 0, the TLV320ADC5140 or AK5704 microphone converter with playback looped back beside it,
+the MAX98396 or TAS2764 speaker amplifier, and the IS31FL3246 or LP5036 ring; the buttons and the mute
+latch are the Dot 3's), published alongside the Dot 2 and Dot 3 on `techo5-dot`:
+
+```
+cd echod
+go test -tags dot,cannoli ./...
+GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -tags dot,cannoli -o ../bin/echod-cannoli ./cmd/echod
+```
+
+What is read off the hardware and what is still open (which of the converter's channels is which
+microphone on the top, which of eTDM2's two slots the mono amplifier plays) is said at the top of
+`internal/hardware/mic/device_cannoli.go`, `internal/hardware/speaker/paths_cannoli.go` and
+`internal/hardware/led/led.go` (`ClassRingPrefix`). `echod tools led walk` lights the ring one channel at a
+time, which is how its order is mapped.
 
 ## 4. The root filesystem
 
@@ -249,17 +269,6 @@ one (an athena on Amazon's kernel) the daemon doesn't offer Tailscale. The build
 reproducible: the same script gives the same bytes on any machine. A release built from a worktree needs
 it copied into its `bin/` as well, with `tailscaled-arm64.LICENSE`.
 
-## NetBird
-
-No image carries NetBird's client ([docs/netbird.md](netbird.md)): a device downloads it when NetBird
-is turned on, from the release that first published it, checked against the size and SHA-256 in
-`echod/internal/feature/netbird/pinned.go`.
-[tools/linux/build-netbird.sh](../tools/linux/build-netbird.sh) builds `bin/netbird-arm64.tar.gz`, the
-client and its license, from NetBird's own release source, pinned and checked by SHA-256, with a pinned
-Go (Linux, WSL or Git Bash on Windows). The build is reproducible, so the same script gives the bytes
-`pinned.go` names; a new NetBird version means a new build, new values there, and the archive published
-with that release.
-
 ## The Japanese font
 
 No image carries a Japanese font either: a Show or a Spot whose screen language is Japanese downloads
@@ -353,7 +362,7 @@ publishing its own releases needs its own key, a daemon built with its public ke
 `TECHO5_SIGN_KEY` never leaves the maintainer's machine — it is not a GitHub Actions secret, and the
 build itself does not need to happen locally to keep that true. Pushing a release tag runs
 [.github/workflows/build.yml](../.github/workflows/build.yml), which tests every device's build and
-builds `echod-arm`, `echod-arm-dot`, `echod-arm-donut` and `echod-arm-spot`, and the TECHO5 Deck agents, on GitHub's own runners, attesting (via
+builds `echod-arm`, `echod-arm-dot`, `echod-arm-donut`, `echod-arm-cannoli` and `echod-arm-spot`, and the TECHO5 Deck agents, on GitHub's own runners, attesting (via
 Sigstore, keyless) that they came from that exact commit and tag — so anyone, not just the maintainer,
 can check a release actually matches this repo's source instead of trusting that it does.
 

@@ -40,6 +40,11 @@ type Wake struct {
 
 	// Send uploads each kept clip to a trainer on the home network (wakesend.go). Off unless chosen.
 	Send WakeSend `json:"send,omitzero"`
+
+	// SendDirection puts where each wake word came from on Home Assistant's Wake word direction, on a
+	// board that can tell (feature/detect, direction.go). Off unless chosen: it says where somebody is
+	// in the room, as Motion and Presence detection do, and those are off until turned on too.
+	SendDirection bool `json:"send_direction,omitempty"`
 }
 
 // OnHA is what Home Assistant's wake word engine is asked to do. Both are off unless chosen: either one
@@ -100,6 +105,12 @@ type Stop struct {
 	// at all: the model is left unloaded, so switching it off costs nothing rather than costing a
 	// comparison. There is no separate switch because this is one.
 	Threshold float64 `json:"threshold"`
+
+	// ID is the model listened for as the stop word: empty for the built-in "Stop" that comes with the
+	// daemon, which is the default, or a model from the same library as the wake words (#741), such as a
+	// "Stopp" of one's own trained on German voices. The threshold and everything the stop word does
+	// stay the same whichever it is; only the word listened for changes.
+	ID string `json:"id,omitempty"`
 }
 
 const (
@@ -116,6 +127,10 @@ func defaultStop() Stop {
 
 // Listening reports whether the stop word is being listened for.
 func (s Stop) Listening() bool { return s.Threshold < StopOff }
+
+// ModelID is the model the stop word takes from the wake word library, empty for the built-in one:
+// what has to be kept on the device for it.
+func (s Stop) ModelID() string { return s.ID }
 
 // Hangup is the hang-up word: which word, and the score it has to reach. An empty ID is none, which is
 // the default, so hanging up by voice is something chosen; HangupStop is the stop word, and anything
@@ -176,6 +191,28 @@ func (w CommandWord) On() bool { return w.ID != "" && w.ThresholdAt() < StopOff 
 // What keeps their models on the device (a purge, the setup page's remove) goes by this list.
 func (w Wake) CommandWords() []CommandWord {
 	return []CommandWord{w.VolumeDown, w.VolumeUp, w.NextSong}
+}
+
+// Uses reports whether id is chosen anywhere in Wake: a wake word slot, the stop word, the hang-up word
+// or one of the command words.
+func (w Wake) Uses(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, s := range w.Words {
+		if s.ID == id {
+			return true
+		}
+	}
+	if w.Stop.ModelID() == id || w.Hangup.ModelID() == id {
+		return true
+	}
+	for _, cw := range w.CommandWords() {
+		if cw.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // ThresholdAt is the score the word has to reach.
@@ -381,6 +418,11 @@ type StopWriter struct{ st *Store }
 
 func (w StopWriter) Threshold(v float64) error {
 	return w.st.Update(func(c *Config) { c.Wake.Stop.Threshold = v })
+}
+
+// ID is the model listened for as the stop word, empty for the built-in one.
+func (w StopWriter) ID(v string) error {
+	return w.st.Update(func(c *Config) { c.Wake.Stop.ID = v })
 }
 
 // HangupWriter is the hang-up word, which belongs to no slot.

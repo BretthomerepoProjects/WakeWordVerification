@@ -30,8 +30,19 @@ func TestMain(m *testing.M) {
 
 func fakeFFmpeg() {
 	args := os.Args[1:]
+	if p := os.Getenv("TECHO5_FAKE_ARGS"); p != "" {
+		// Each run's arguments, a line each, for a test to see how it was started.
+		if f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			_, _ = f.WriteString(strings.Join(args, " ") + "\n")
+			f.Close()
+		}
+	}
 	if !slices.Contains(args, "pipe:3") {
-		os.Stderr.WriteString(probeMP4)
+		probe := probeMP4
+		if os.Getenv("TECHO5_FAKE_LIVE") != "" {
+			probe = strings.Replace(probe, "Duration: 00:10:34.53", "Duration: N/A", 1)
+		}
+		os.Stderr.WriteString(probe)
 		os.Exit(1)
 	}
 	size, _ := strconv.Atoi(os.Getenv("TECHO5_FAKE_FRAME"))
@@ -198,6 +209,41 @@ func TestACoveredVideoPausesUnderIt(t *testing.T) {
 	f.Covered(false)
 	if st := until(t, f, Paused); st.Phase != Paused {
 		t.Error("a paused video was carried on")
+	}
+}
+
+// A video is running, for a stop said to the device, while it plays and while something over it holds
+// it paused (a turn's listening screen, where the "stop" is said), and not once somebody paused it or
+// it has stopped.
+func TestAVideoRunsWhileCoveredNotWhilePaused(t *testing.T) {
+	f := fake(t, 100000, true)
+	if f.Running() {
+		t.Error("running with no video")
+	}
+	if _, err := f.Play(Request{URL: "http://192.168.1.20/a.mp4"}); err != nil {
+		t.Fatal(err)
+	}
+	until(t, f, Playing)
+	if !f.Running() {
+		t.Error("a playing video is not running")
+	}
+	f.Covered(true)
+	until(t, f, Paused)
+	if !f.Running() {
+		t.Error("a video paused under a cover is not running")
+	}
+	f.Covered(false)
+	until(t, f, Playing)
+	f.Pause()
+	until(t, f, Paused)
+	if f.Running() {
+		t.Error("a video somebody paused is running")
+	}
+	f.Resume()
+	until(t, f, Playing)
+	f.Stop()
+	if f.Running() {
+		t.Error("a stopped video is running")
 	}
 }
 

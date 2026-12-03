@@ -104,6 +104,51 @@ func Has(n Name) bool {
 	return false
 }
 
+// claims are what has said it may take a button's event for itself (Claim), by the number Claim gave it.
+var claims struct {
+	mu   sync.Mutex
+	next int
+	fns  map[int]func(Event) bool
+}
+
+// Claim registers something that may take an event for itself, so the button's other listeners leave it
+// alone: a feature that, for a while, gives a button a meaning of its own (feature/portal's sign-in on a
+// Dot, while a network wants one). It sits here because the listeners that give way cannot import the
+// feature that takes the event, which is above them. fn must answer the same before and after its own
+// listener has acted on the event, since the listeners run in no set order, and must not wait on
+// anything. cancel takes it back.
+func Claim(fn func(Event) bool) (cancel func()) {
+	claims.mu.Lock()
+	defer claims.mu.Unlock()
+	if claims.fns == nil {
+		claims.fns = map[int]func(Event) bool{}
+	}
+	id := claims.next
+	claims.next++
+	claims.fns[id] = fn
+	return func() {
+		claims.mu.Lock()
+		defer claims.mu.Unlock()
+		delete(claims.fns, id)
+	}
+}
+
+// Claimed is whether anything registered with Claim takes e for itself.
+func Claimed(e Event) bool {
+	claims.mu.Lock()
+	fns := make([]func(Event) bool, 0, len(claims.fns))
+	for _, fn := range claims.fns {
+		fns = append(fns, fn)
+	}
+	claims.mu.Unlock()
+	for _, fn := range fns {
+		if fn(e) {
+			return true
+		}
+	}
+	return false
+}
+
 // Event is one thing a button did.
 type Event struct {
 	Name Name
@@ -164,7 +209,7 @@ func (c *Controller) Start(context.Context) error {
 	}
 	kept := devices[:0]
 	for _, d := range devices {
-		if notButtons[d.Name] {
+		if notButtons[d.Name] || input.IsExternal(d.Path) {
 			_ = d.Close()
 			continue
 		}
@@ -331,6 +376,12 @@ func (c *Controller) watch(ctx context.Context, d *input.Device) error {
 			}
 			return fmt.Errorf("buttons: reading %s: %w", d.Path, err)
 		}
+		if e.Type == input.EvSw {
+			if name, ok := switchTaps[e.Code]; ok {
+				c.emit(name, Tap)
+			}
+			continue
+		}
 		if e.Type != input.EvKey {
 			continue
 		}
@@ -352,6 +403,10 @@ func (c *Controller) watch(ctx context.Context, d *input.Device) error {
 		}
 	}
 }
+
+// switchTaps, where a board sets it, are switches (EV_SW codes) reported as a tap of a button each
+// time they move: a slide switch where another device has a button. Nil on every Echo.
+var switchTaps map[uint16]Name
 
 // pressed starts tracking a button that has just gone down.
 func (c *Controller) pressed(name Name) *held {

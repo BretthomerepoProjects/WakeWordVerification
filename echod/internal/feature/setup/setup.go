@@ -23,6 +23,7 @@ import (
 	esphome "github.com/ygelfand/go-esphome-device"
 
 	"github.com/HuskerMinion/techo5/echod/internal/component"
+	"github.com/HuskerMinion/techo5/echod/internal/feature/houseword"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/voice"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/web"
 	"github.com/HuskerMinion/techo5/echod/internal/hardware/buttons"
@@ -157,9 +158,10 @@ func build() *Feature {
 func (f *Feature) Name() string { return "setup page" }
 
 func (f *Feature) Entities() []esphome.Entity {
+	// Let in from Home Assistant and Setup page asking work in the device's own home on every device;
 	// Remote setup is the tailnet's, and a device with no Tailscale has nothing to offer it over.
 	if !hasTailnet() {
-		return []esphome.Entity{f.sw}
+		return []esphome.Entity{f.sw, f.remote.btn, f.remote.asking}
 	}
 	return []esphome.Entity{f.sw, f.remote.sw, f.remote.btn, f.remote.asking}
 }
@@ -267,7 +269,7 @@ func (f *Feature) Waiting() bool {
 // listeners run in no fixed order and this may be asked either side of the page answering. A recording
 // of takes asked for on the page waits for a press the same way, and says the same (feature/takes).
 func (f *Feature) TookPress() bool {
-	if takesTookPress() || firstRunTakesPress() {
+	if takesTookPress() || firstRunTakesPress() || houseword.Get().TookPress() {
 		return true
 	}
 	now := time.Now()
@@ -287,8 +289,12 @@ func (f *Feature) TookPress() bool {
 // network that nobody asked to put there, so the page is taken down again when the same press turns
 // out to have been the longer one. Only a press that opened it is undone: a page already up, or one
 // opened any other way, is left alone.
+//
+// None of it while the press is taken by something else for the while (buttons.Claim): on a Dot on a
+// network that wants a sign-in, the hold and the taps are the sign-in's, and a tap that let a browser
+// in, or a hold that opened the page to a hotel's network, would be a press meant for something else.
 func (f *Feature) button(e buttons.Event) {
-	if e.Name != buttons.Action {
+	if e.Name != buttons.Action || buttons.Claimed(e) {
 		return
 	}
 	switch e.Kind {
@@ -311,6 +317,11 @@ func (f *Feature) button(e buttons.Event) {
 		}
 	case buttons.Tap:
 		if f.press() {
+			return
+		}
+		// An offer of the house word waiting for an answer here: the press allows it, behind a browser
+		// waiting to be let in, as the screen's page is (feature/houseword).
+		if houseword.Get().Press() {
 			return
 		}
 		if firstRunTakesPress() {
@@ -348,8 +359,8 @@ func (f *Feature) admit(asking, by string) bool {
 	if !f.on(now) || f.waiting == "" || now.After(f.waitingEnd) || (asking != "" && f.waiting != asking) {
 		return false
 	}
-	if by == byHA && !f.remote.on.Load() {
-		return false // Remote setup went off on the way here (remote.go)
+	if by == byHA && f.remote.away && f.waiting == f.remote.token && !f.remote.on.Load() {
+		return false // a browser from away, and Remote setup went off on the way here (remote.go)
 	}
 	if len(f.live) >= sessions {
 		// Forget the oldest rather than refuse: the newest press is the one somebody just made.

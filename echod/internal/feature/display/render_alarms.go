@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
-	"strings"
 
 	"github.com/HuskerMinion/techo5/echod/internal/feature/timer"
 )
@@ -29,7 +28,7 @@ func (r *renderer) ringingPage(s scene) {
 		title = tr("timer_and_alarm")
 	case st.timer != "":
 		title = st.timer
-		if !strings.Contains(strings.ToLower(title), "timer") {
+		if !namesTimer(title) {
 			title += tr("timer_suffix")
 		}
 		title += tr("is_done")
@@ -116,6 +115,7 @@ func (r *renderer) timersLine(s scene, y int) {
 	}
 	w := r.width(r.body, line)
 	x := (r.w - w) / 2
+	r.setTimersAt(image.Rect(x, y-capHeight(r.body), x+w, y+r.s(14)).Inset(-r.s(16)))
 	// A thin bar under it: how much of the soonest timer is left.
 	r.text(r.body, line, x, y, amber)
 	if first.Total > 0 {

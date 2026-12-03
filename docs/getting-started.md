@@ -35,7 +35,7 @@ unit. The 1st gen also has a 1 MP camera where the 2nd gen has 13 MP, and the bo
 is `crown`. On boot images before v1.0.1, a quick tap of the mute button to unmute leaves the camera
 off until the unit is rebooted; the v1.0.1 boot image fixes that, and a unit installed earlier gets it
 by [updating its boot image](install.md#updating-the-boot-image). The Echo Dot 3rd gen from 2018
-(`donut`, model D9N29T) runs TECHO5 Dot, see [below](#the-echo-dot-3rd-gen-donut), and so, experimentally,
+(`donut`, model D9N29T) runs TECHO5 Dot, see [below](#the-echo-dot-3rd-gen-donut), and so
 does the Echo Input (`cupcake`, model C1125P), see [below](#the-echo-input-cupcake). Other Echos (the
 2019 Dot 3rd gen, the Dot with a clock, later Dots, and so on) are **not** supported.
 
@@ -98,14 +98,18 @@ board is called out — `checkers`, `cronos`, `crown`.
    (amonet branch `mt8163-crown`).
    *Check:* the Show boots into TWRP.
 
-   **Shortcut: straight from TWRP.** Steps 2 to 4 can be skipped. Download the LineageOS zip from step
-   2's thread, and with the Show still in TWRP and connected by USB, get the installer and run it with it:
+   **Shortcut: straight from TWRP.** Steps 2 to 4 can be skipped. Download the **2026-09-04** LineageOS zip
+   from step 2 (`lineage-18.1-20260904-UNOFFICIAL-cronos.zip` on a Show 5 2nd gen,
+   `lineage-18.1-20260904-UNOFFICIAL-checkers.zip` on a Show 5 1st gen, or
+   `lineage-18.1-20260904-UNOFFICIAL-crown.zip` on a Show 8 1st gen), and with the Show still in TWRP and
+   connected by USB, get the installer and run it:
    ```
    git clone https://github.com/HuskerMinion/techo5
    cd techo5
-   python3 tools/install-show.py --lineage-zip lineage-18.1-XXXXXXXX-UNOFFICIAL-cronos.zip --wifi "MyNetwork"
+   python3 tools/install-show.py --lineage-zip ~/Downloads/lineage-18.1-20260904-UNOFFICIAL-cronos.zip --wifi "<wifi-name>"
    ```
-   It installs LineageOS only for its drivers, without starting it, and gives TECHO5 your Wi-Fi (it asks
+   Replace `<wifi-name>` with your Wi-Fi network's name, and swap the zip's file name on a 1st gen Show 5 or Show 8
+   (if the zip is in your `Downloads` folder or the parent folder, just the file name works too). It installs LineageOS only for its drivers, without starting it, and gives TECHO5 your Wi-Fi (it asks
    for the passphrase). It checks that the zip is for this board before erasing anything, and that its
    Wi-Fi driver matches TECHO5's kernel right after installing it; a wrong zip stops it there, with the
    Show still in TWRP to run again with the right one. Tested on the Show 5 2nd gen; the 1st gen and the Show 8 take the same command
@@ -260,7 +264,10 @@ TWRP is the same `to-twrp --yes`; from TWRP,
 The 2018 Echo Input (model C1125P, `cupcake`) is the Echo Dot 3rd gen's board without a speaker: sound
 comes from its 3.5 mm line out or a Bluetooth speaker, it has one LED in place of the ring, and only the
 action and mute buttons. It runs the Echo Dot 3rd gen's release, installer and daemon build as they
-are. **Experimental: not yet tried on a unit**, so keep the installer's backups and report what you find.
+are. **Working on one unit** so far, so keep the installer's backups and report what you find.
+**Update Fire OS to 6.5.7.5** (`NS6575/8338`) before installing, by sideloading it in TWRP if the unit
+came on something older: on 6.5.3 the Wi-Fi firmware crashes about two minutes after boot and the Echo
+Input drops off the network.
 
 It's unlocked with the kamakiri-cupcake kit over its micro-USB socket, with no soldering, by hand as
 [its XDA thread](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-input-2018-cupcake.4797603/)
@@ -366,6 +373,10 @@ python3 tools/install-show.py --name "Kitchen" --let-home-assistant-add
    on. **Install updates automatically** (in Home Assistant, or on the setup page's System tab,
    under Updates) installs a new release by itself between 2 and 5 AM, while nothing is playing. It
    is off until you turn it on.
+   A regression that shows up after an update has committed itself is undone with **Roll back** in
+   Home Assistant (diagnostic): the device boots the release in its other slot again, which
+   **Other slot** shows. It refuses unless that slot is one that committed itself, and installing
+   updates automatically skips the release rolled back from until a newer one is out.
 5. **Optional:**
    - [phone calls](phone.md) through your own SIP provider;
    - SSH (keys only) through the `ssh_keys` action and the SSH switch;

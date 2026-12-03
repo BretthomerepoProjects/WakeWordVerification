@@ -23,7 +23,6 @@ import (
 	"github.com/HuskerMinion/techo5/echod/internal/feature/home"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/media"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/mute"
-	"github.com/HuskerMinion/techo5/echod/internal/feature/netbird"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/phone"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/presence"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/remote"
@@ -121,10 +120,16 @@ func categoryRows(sv sheetView) (rows []settingRow, note string) {
 			if nightClockOn() {
 				rows = append(rows, settingRow{id: "nightstyle", label: tr("night_clock"), sub: tr("how_the_night_clock_looks"),
 					kind: ctlChoice, value: nightStyleLabel()})
-				if hasGlowRow {
-					rows = append(rows, settingRow{id: "nightglow", label: tr("night_clock_brightness"), sub: tr("shown_as_you_change_it_at_night"),
-						kind: ctlStepper, value: fmt.Sprintf(tr("level_of"), glowLevelSet(), len(glowSteps))})
+			}
+			if config.Get().Screen.NightLight {
+				label := tr("night_light_brightness")
+				if nightClockOn() {
+					label = tr("night_clock_brightness")
 				}
+				rows = append(rows, settingRow{id: "nightglow", label: label, sub: tr("shown_as_you_change_it_at_night"),
+					kind: ctlStepper, value: fmt.Sprintf(tr("level_of"), glowLevelSet(), len(glowSteps))})
+			}
+			if nightClockOn() {
 				rows = append(rows, settingRow{id: "nightinfo", label: tr("night_clock_next_up_and_alerts"),
 					sub: tr("dim_red_and_no_brighter"), kind: ctlToggle, on: config.Get().Screen.NightInfo})
 				if nightAlarmHere() {
@@ -169,18 +174,20 @@ func categoryRows(sv sheetView) (rows []settingRow, note string) {
 			if hasCallScreen {
 				rows = append(rows, settingRow{id: "callscreen", label: tr("call_screen"), sub: tr("page_or_hang_up_button"), kind: ctlChoice, value: callScreenOptions()[callScreenIndex()]})
 			}
-		}
-		if hasClockTap {
-			sub := tr("ui_start_assist_open_the_dashboard_or_the_deck_or_nothing")
-			if !hasMicrophone() {
-				sub = tr("ui_open_the_dashboard_or_the_deck_or_nothing")
+			if muteLightSaysIt() {
+				rows = append(rows, settingRow{id: "micoff", label: tr("show_microphone_off"), sub: micOffSubText(), kind: ctlToggle, on: !config.Get().Screen.NoMicOffPill})
 			}
-			rows = append(rows, settingRow{id: "clocktap", label: tr("tap_on_the_clock"), sub: sub, kind: ctlChoice, value: clockTapChoices()[clockTapIndex()].label})
+			rows = append(rows, muteRingRows()...)
 		}
+		sub := tr("ui_start_assist_open_the_dashboard_or_the_deck_or_nothing")
+		if !hasMicrophone() {
+			sub = tr("ui_open_the_dashboard_or_the_deck_or_nothing")
+		}
+		rows = append(rows, settingRow{id: "clocktap", label: tr("tap_on_the_clock"), sub: sub, kind: ctlChoice, value: clockTapChoices()[clockTapIndex()].label})
 		rows = append(rows,
 			settingRow{label: tr("weather"), kind: ctlHeading},
 			settingRow{id: "weatherfx", label: tr("weather_animation"), sub: tr("rain_snow_and_storms_move_on_the_forecast"), kind: ctlToggle, on: weatherAnimation.Load()},
-			settingRow{id: "alerts", label: tr("weather_alerts"), sub: tr("the_nws_s_alerts_for_home_in_the_u_s"), kind: ctlToggle, on: home.AlertsOn()},
+			settingRow{id: "alerts", label: tr("weather_alerts"), sub: tr("official_weather_alerts_for_home"), kind: ctlToggle, on: home.AlertsOn()},
 			settingRow{id: "radarsrc", label: tr("radar_source"), sub: tr("automatic_uses_the_nws_in_the_lower_48"), kind: ctlChoice, value: home.RadarSourceOptions()[home.RadarSourceIndex()]},
 		)
 		// How the calendar looks, on a screen with a calendar page and once it shows a calendar.
@@ -342,6 +349,12 @@ func securityRows(sv sheetView) []settingRow {
 		lockSub = tr("ui_on_turn_off_to_remove_the_pin")
 	}
 	rows = append(rows, settingRow{id: "settingslock", label: tr("settings_lock"), sub: lockSub, kind: ctlToggle, on: security.LockSet()})
+	if security.LockSet() {
+		// The screen itself behind the PIN (#799), for a child's device: off, it opens to everyone and only
+		// the rows behind the lock ask. Behind the lock itself, so turning it off takes the PIN.
+		rows = append(rows, settingRow{id: "locktoopen", label: tr("lock_to_open"), sub: tr("ui_lock_to_open_sub"),
+			kind: ctlToggle, on: config.Get().Security.LockToOpen})
+	}
 	rows = append(rows, settingRow{id: "dropin", label: tr("allow_drop_in"), sub: tr("intercom_calls_connect_by_themselves_after_a_chime"),
 		kind: ctlToggle, on: config.Get().Home.DropIn})
 	remoteSub := tr("ui_scripts_signed_with_this_device_s_key")
@@ -397,13 +410,17 @@ func generalRows(sv sheetView) []settingRow {
 	}
 	rows := []settingRow{{label: tr("name"), sub: tr("change_it_on_the_setup_page"), kind: ctlValue, value: st.name}}
 	rows = append(rows, calendarRows()...)
-	return append(rows,
+	rows = append(rows,
 		settingRow{id: "weather", label: tr("weather"), sub: tr("shown_with_the_clock"), kind: ctlChoice, value: st.weather, button: tr("ui_show")},
 		settingRow{id: "timezone", label: tr("time_zone"), sub: zoneSub(), kind: ctlChoice, value: zoneValue()},
 		settingRow{id: "screenlang", label: tr("screen_language"), sub: tr("its_dates_its_weather_and_what_it_listens_for"),
 			kind: ctlChoice, value: langLabels()[langIndex()]},
 		updates,
-		settingRow{label: tr("about"), kind: ctlValue, value: deviceModel + " · slot " + st.slot},
+		settingRow{label: tr("about"), kind: ctlValue, value: deviceModel + " · slot " + st.slot})
+	// A panel's tablet has settings of its own, which the panel as its home screen keeps out of reach.
+	rows = append(rows, androidSettingsRows(st.now)...)
+	rows = append(rows, tabletAppsRows()...)
+	return append(rows,
 		restart,
 		giftResetRow(st.now),
 	)
@@ -455,6 +472,18 @@ func forgetRow(sv sheetView, name string) settingRow {
 	return row
 }
 
+func forgetInputRow(sv sheetView, in btaudio.InputDevice) settingRow {
+	sub := tr("not_connected")
+	if in.Connected {
+		sub = tr("ui_bt_connected")
+	}
+	row := settingRow{id: "btinforget:" + in.Address, label: fmt.Sprintf(tr("forget_device"), in.Name), sub: sub, kind: ctlDanger, button: tr("ui_forget")}
+	if strings.EqualFold(sv.st.forgetInAddr, in.Address) && !sv.st.forgetInArm.IsZero() && sv.now.Sub(sv.st.forgetInArm) < restartWindow {
+		row.sub, row.button = tr("ui_tap_again_to_forget_it"), tr("ui_confirm")
+	}
+	return row
+}
+
 // connectionRows are the Connections card's: Wi-Fi, Bluetooth audio, Secure Connections, and the
 // Bluetooth proxy.
 func connectionRows(sv sheetView) []settingRow {
@@ -489,6 +518,9 @@ func connectionRows(sv sheetView) []settingRow {
 		rows = append(rows, forgetRow(sv, name))
 	}
 	if bt.Available {
+		for _, in := range bt.Inputs {
+			rows = append(rows, forgetInputRow(sv, in))
+		}
 		rows = append(rows, settingRow{id: "pair", label: tr("pair_a_new_device"), sub: tr("put_it_in_pairing_mode_first"), kind: ctlButton, button: tr("ui_pair")})
 	}
 	// Off for a phone that pairs and is dropped a second or two later (#183). Changing it powers the
@@ -500,36 +532,11 @@ func connectionRows(sv sheetView) []settingRow {
 	rows = append(rows, settingRow{id: "btproxy", label: tr("bluetooth_proxy"), sub: tr("lets_home_assistant_hear_nearby_devices"),
 		kind: ctlToggle, on: st.btProxy})
 	// Tailscale: its row says where it stands; the key goes in on the setup page.
-	if !tailscale.Available() {
-		return rows
+	if tailscale.Available() {
+		ts := tailscale.Get().State()
+		rows = append(rows, settingRow{id: "tailscale", label: "Tailscale", sub: tailscaleSub(ts), kind: ctlToggle, on: ts.On})
 	}
-	ts := tailscale.Get().State()
-	rows = append(rows, settingRow{id: "tailscale", label: "Tailscale", sub: tailscaleSub(ts), kind: ctlToggle, on: ts.On})
-	// NetBird likewise, always: before a first join its line points to the setup page.
-	if netbird.Available() {
-		nb := netbird.Get().State()
-		rows = append(rows, settingRow{id: "netbird", label: "NetBird", sub: netbirdSub(nb), kind: ctlToggle, on: nb.On})
-	}
-	return rows
-}
-
-// netbirdSub is the NetBird row's line.
-func netbirdSub(s netbird.Status) string {
-	switch {
-	case !s.On && !config.Get().Netbird.Joined:
-		return tr("ui_needs_a_setup_key_the_setup_page_connections")
-	case !s.On:
-		return tr("ui_reach_this_device_from_away_off")
-	case s.Downloading:
-		return fmt.Sprintf(tr("netbird_downloading"), int(s.Got*100))
-	case s.State == "Connected" && s.Name != "":
-		return fmt.Sprintf(tr("connected_as"), s.Name)
-	case s.State == "NeedsLogin" || s.State == "LoginFailed" || s.State == "SessionExpired":
-		return tr("ui_needs_a_setup_key_the_setup_page_connections")
-	case s.Problem != "":
-		return s.Problem
-	}
-	return tr("ui_starting_variant")
+	return append(rows, castRows()...)
 }
 
 // tailscaleSub is the Tailscale row's line: where the device stands on the tailnet.
@@ -657,6 +664,8 @@ func pickerForRaw(id string, sv sheetView) (pickerView, bool) {
 		return zonePicker(region), true
 	}
 	switch id {
+	case "tabletapps":
+		return tabletAppsPicker()
 	case "alarmsound":
 		p := pickerView{title: tr("alarm_sound"), opts: speaker.AlarmSounds(), cur: -1}
 		for i, o := range p.opts {
@@ -687,6 +696,23 @@ func pickerForRaw(id string, sv sheetView) (pickerView, bool) {
 		p := pickerView{title: tr("wake_with_light"), opts: labels, cur: 0}
 		if sv.draft != nil {
 			p.cur = alarmSunriseIndex(sv.draft.alarm)
+		}
+		return p, true
+	case "e.wake":
+		var cur config.WakeWith
+		if sv.draft != nil {
+			cur = sv.draft.alarm.Wake
+		}
+		p := pickerView{title: tr("wake_with"), cur: 0}
+		opts := wakeOptions(cur)
+		wakeShown.Lock()
+		wakeShown.opts = opts
+		wakeShown.Unlock()
+		for i, w := range opts {
+			p.opts = append(p.opts, wakeLabel(w))
+			if w == cur {
+				p.cur = i
+			}
 		}
 		return p, true
 	case "atnight":
@@ -872,6 +898,8 @@ func (d *Display) choose(id string, i int) {
 		return
 	}
 	switch id {
+	case "tabletapps":
+		chooseTabletApp(i)
 	case "atnight":
 		d.setAtNight(i)
 	case "nightstyle":
@@ -1051,6 +1079,19 @@ func (d *Display) choose(id string, i int) {
 		if _, values := alarmSunrise(); i < len(values) {
 			d.editDraft(func(dr *alarmDraft) { dr.alarm.Sunrise = values[i] })
 		}
+	case "e.wake":
+		d.mu.Lock()
+		dr := d.draft
+		d.mu.Unlock()
+		if dr == nil {
+			break
+		}
+		wakeShown.Lock()
+		opts := wakeShown.opts
+		wakeShown.Unlock()
+		if i >= 0 && i < len(opts) {
+			d.editDraft(func(dr *alarmDraft) { dr.alarm.Wake = opts[i] })
+		}
 	case "slideshow":
 		if i < len(slideshowModes) {
 			home.Get().ChooseSlideshowMode(slideshowModes[i])
@@ -1109,10 +1150,12 @@ func (d *Display) nextTap(x, y int) {
 	case zoneDone:
 		d.closeSheet()
 	case zoneCat:
-		d.mu.Lock()
-		d.cat, d.picker, d.restartArm, d.draft, d.colors = z.cat, "", time.Time{}, nil, false
-		d.cardScroll, d.pickScroll = 0, 0
-		d.mu.Unlock()
+		d.tabFirst(z.cat, func() {
+			d.mu.Lock()
+			d.cat, d.picker, d.restartArm, d.draft, d.colors = z.cat, "", time.Time{}, nil, false
+			d.cardScroll, d.pickScroll = 0, 0
+			d.mu.Unlock()
+		})
 	case zoneAction:
 		d.actionTap(z.id)
 	case zoneDismiss:
@@ -1188,6 +1231,10 @@ func (d *Display) rowTap(id string, p part, opt int) {
 		d.setAuto(!on, true)
 	case "callbutton":
 		setCallButtonSaved(d.callBtn, !callButton.Load())
+	case "micoff":
+		if muteLightSaysIt() {
+			setMicOffPillSaved(d.micOffSw, config.Get().Screen.NoMicOffPill, d.wake)
+		}
 	case "calpop":
 		_ = config.Set().Calendar().Popups(!config.Get().Calendar.Popups)
 		d.popupSettingsChanged()
@@ -1263,9 +1310,9 @@ func (d *Display) rowTap(id string, p part, opt int) {
 		v := config.Get().Wake.Slot(0).Threshold
 		switch p {
 		case partMinus:
-			v -= 0.02
+			v -= 0.01
 		case partPlus:
-			v += 0.02
+			v += 0.01
 		default:
 			return
 		}
@@ -1274,9 +1321,9 @@ func (d *Display) rowTap(id string, p part, opt int) {
 		v := config.Get().Wake.Slot(0).PlayingThresholdAt()
 		switch p {
 		case partMinus:
-			v -= 0.02
+			v -= 0.01
 		case partPlus:
-			v += 0.02
+			v += 0.01
 		default:
 			return
 		}
@@ -1323,13 +1370,6 @@ func (d *Display) rowTap(id string, p part, opt int) {
 		security.Get().SetSSH(!config.Get().Security.SSH)
 	case "tailscale":
 		go func() { _ = tailscale.Get().SetOn(!config.Get().Tailscale.On) }()
-	case "netbird":
-		// Before a first join the row only points to the setup page: switched on here it would start
-		// the client's download with no key to join with.
-		if !config.Get().Netbird.On && !config.Get().Netbird.Joined {
-			break
-		}
-		go func() { _ = netbird.Get().SetOn(!config.Get().Netbird.On) }()
 	case "remoteapi":
 		remote.Get().SetOn(!config.Get().Remote.On)
 	case "camweb":
@@ -1362,6 +1402,10 @@ func (d *Display) rowTap(id string, p part, opt int) {
 		} else {
 			openPINSet() // a new PIN, typed twice on the pad
 		}
+	case "locktoopen":
+		if err := security.Get().SetLockToOpen(!config.Get().Security.LockToOpen); err != nil {
+			slog.Warn("saving the PIN to open the settings failed", "err", err)
+		}
 	case "allalarms":
 		alarm.Get().SetAllOn(config.Get().Alarms.AllOff)
 	case "sunface":
@@ -1393,6 +1437,10 @@ func (d *Display) rowTap(id string, p part, opt int) {
 		}
 	case "giftreset":
 		giftResetTap()
+	case "androidsettings":
+		androidSettingsTap()
+	case "tabletapps":
+		tabletAppsTap(d)
 	case "restart":
 		d.mu.Lock()
 		armed := !d.restartArm.IsZero() && time.Since(d.restartArm) < restartWindow
@@ -1423,9 +1471,11 @@ func (d *Display) rowTap(id string, p part, opt int) {
 		if armed {
 			safe.Go("bluetooth forget from the screen", btaudio.Get().Forget)
 		}
+	case "cast", "castpair":
+		d.castRowTap(id)
 	case "pair":
 		d.closeSheet()
-		btaudio.Get().SetPairing(true)
+		safe.Go("bluetooth pairing from the screen", func() { btaudio.Get().SetPairing(true) })
 	case "btproxy":
 		p := bluetooth.Get()
 		safe.Go("bluetooth proxy from the screen", func() { p.SetEnabled(!p.Enabled()) })
@@ -1449,11 +1499,26 @@ func (d *Display) rowTap(id string, p part, opt int) {
 		home.Get().SetSlideshowPairs(!home.Get().SlideshowPairs())
 	case "photocaption":
 		home.Get().SetSlideshowCaption(!home.Get().SlideshowCaption())
+	case "photocountdown":
+		home.Get().SetSlideshowCountdown(!home.Get().SlideshowCountdown())
 	case "immichfav":
 		home.Get().SetImmichFavorites(!home.Get().ImmichFavorites())
 	case "night", "atnight", "nightstyle", "clock", "clockstyle", "font", "textsize", "skin", "clockpos", "weatherpos", "datecolor", "glancesize", "glancemusic", "camtime", "camfit", "cambands", "camshade", "answertime", "idledim", "callring", "turnstyle", "timerstyle", "radarsrc", "calendars", "calpopwhen", "calpopallday", "calpopcals", "musicstrip", "follow", "awayoff", "slideshow", "photoevery", "screenlang", "newtimer", "sleep", "sunrise",
 		"timezone", "wakeword", "waketone", "ttsvoice", "quiet", "output", "clocktap", "callscreen", "musiclayout":
 		d.openPicker(id)
+	default:
+		if addr, ok := strings.CutPrefix(id, "btinforget:"); ok && addr != "" {
+			d.mu.Lock()
+			armed := strings.EqualFold(d.forgetInAddr, addr) && !d.forgetInArm.IsZero() && time.Since(d.forgetInArm) < restartWindow
+			d.forgetInAddr, d.forgetInArm = "", time.Time{}
+			if !armed {
+				d.forgetInAddr, d.forgetInArm = addr, time.Now()
+			}
+			d.mu.Unlock()
+			if armed {
+				safe.Go("bluetooth forget input from the screen", func() { btaudio.Get().ForgetInput(addr) })
+			}
+		}
 	}
 }
 

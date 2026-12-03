@@ -49,6 +49,12 @@ const (
 	// sendWait bounds telling one device, so a device that is off does not hold up the rest.
 	sendWait = 4 * time.Second
 
+	// sendRate is the slowest each device's copy of a voice is allowed to go, in bytes a second, on
+	// top of sendWait. Every device is sent its copy at once, so a Dot telling six others pushes six
+	// clips through one radio: a seven-second clip is a megabyte and a half, which sendWait alone
+	// does not cover on a weak link, and every copy ran out of time together (#787).
+	sendRate = 32 << 10
+
 	// maxText is as much as an announcement carries: a line, not a letter.
 	maxText = 160
 
@@ -267,11 +273,18 @@ func (f *Feature) show(m Message) {
 	safe.Go("announcement", func() { f.sound(m) })
 }
 
-// sound is the chime and then the voice, under one claim on the speaker so that stopping an
-// announcement stops all of it, and so that whatever was playing is put back afterwards.
+// chimeAnnounce plays the announcement tone on p (a variable for tests, where no hardware drains p).
+var chimeAnnounce = func(p *speaker.Player) { p.Chime(chimeLevel, speaker.AnnounceSound()...) }
+
+// playVoiceClip plays a recorded voice clip on p (a variable for tests).
+var playVoiceClip = func(p *speaker.Player, voice []int16) { p.PlayVoice(voice) }
+
+// sound plays the chime and any recorded voice clip under one claim on the speaker so stopping an
+// announcement stops all of it and whatever was playing is put back afterwards; text-only announcements
+// hand off to Home Assistant's assist_satellite.announce right after the chime (#835 follow-up).
 func (f *Feature) sound(m Message) {
 	claim := speaker.Sound().ClaimSpeech("announcement", func(ctx context.Context, p *speaker.Player) error {
-		p.Chime(chimeLevel, speaker.AnnounceSound()...)
+		chimeAnnounce(p)
 		if len(m.Voice) == 0 {
 			return nil
 		}
@@ -281,12 +294,28 @@ func (f *Feature) sound(m Message) {
 			return ctx.Err()
 		case <-time.After(chimeTail):
 		}
-		p.PlayVoice(m.Voice)
+		playVoiceClip(p, m.Voice)
 		return nil
 	})
 	<-claim.Done()
 	if err := claim.Err(); err != nil {
 		slog.Warn("playing an announcement failed", "from", m.From, "err", err)
+		return
+	}
+	if !claim.Stopped() && len(m.Voice) == 0 && m.Text != "" {
+		sayWords(m.Text)
+	}
+}
+
+// sayWords asks Home Assistant to read a text-only announcement aloud on this device (wired by
+// feature/remind). Without Home Assistant, or with service calls off, the chime and the screen are all
+// there is.
+var sayWords = func(string) {}
+
+// SetSay wires how a text-only announcement is spoken aloud on this device.
+func SetSay(fn func(string)) {
+	if fn != nil {
+		sayWords = fn
 	}
 }
 
@@ -303,9 +332,8 @@ func seconds(voice []int16) float64 {
 }
 
 // Say tells every other device in the house, and shows it here as well so the room it was sent from
-// can see that it went. Text with no voice is an automation talking; the screens show it and the
-// Dots chime and say nothing, which is the honest result of sending words to a device that cannot
-// read them aloud.
+// can see that it went. Text with no voice is an automation talking: the screens show it, and each
+// device chimes and asks Home Assistant to say the words aloud on its speaker.
 func (f *Feature) Say(text string) { f.send(Message{Text: clip(strings.TrimSpace(text), maxText)}) }
 
 // Speak records whoever is standing at this device and sends that, which is the announcement people
@@ -442,7 +470,7 @@ func pick(all []Peer, names []string) []Peer {
 			slog.Warn("no device of that name in the house", "name", n)
 			continue
 		}
-		if !slices.Contains(out, all[i]) {
+		if !slices.ContainsFunc(out, func(p Peer) bool { return p.Name == all[i].Name }) {
 			out = append(out, all[i])
 		}
 	}
@@ -468,7 +496,7 @@ func deliver(word string, to []Peer, m Message) {
 }
 
 func post(p Peer, word string, body []byte, headers map[string]string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), sendWait)
+	ctx, cancel := context.WithTimeout(context.Background(), waitFor(len(body)))
 	defer cancel()
 	addr := net.JoinHostPort(p.Address, fmt.Sprint(p.Port))
 	// Twice at most: the second time signed by the other device's clock, when it says ours is out.
@@ -499,6 +527,11 @@ func post(p Peer, word string, body []byte, headers map[string]string) error {
 		}
 		return nil
 	}
+}
+
+// waitFor is how long telling one device may take, for a body of n bytes.
+func waitFor(n int) time.Duration {
+	return sendWait + time.Duration(n)*time.Second/sendRate
 }
 
 func clip(s string, n int) string {

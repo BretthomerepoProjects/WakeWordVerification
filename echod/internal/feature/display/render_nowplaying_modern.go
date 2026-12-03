@@ -26,8 +26,9 @@ func (r *renderer) musicButtons(modern bool) (back, play, next image.Rectangle) 
 		return r.transportButtons()
 	}
 	_, details := r.modernMusicLayout()
+	// Four in the row, the speaker for the volume after forward (volumeButton), centered together.
 	size, gap := r.s(62), r.s(24)
-	x := details.Min.X + (details.Dx()-3*size-2*gap)/2
+	x := details.Min.X + (details.Dx()-4*size-3*gap)/2
 	y := r.h/2 + r.s(105)
 	back = image.Rect(x, y, x+size, y+size)
 	play = back.Add(image.Pt(size+gap, 0))
@@ -100,16 +101,13 @@ func (r *renderer) modernNowPlaying(s scene) {
 	}
 
 	if p := s.musicPosition; p.Dur > 0 {
+		// One to seek on when what plays can be moved from here (musicSeekRoute); otherwise it only
+		// shows where the song is, and a tap on it is a tap on the page.
 		elapsed := p.Now(s.now)
-		bar := image.Rect(x, middle+r.s(69), details.Max.X, middle+r.s(75))
-		r.roundRect(bar, bar.Dy()/2, surface)
-		bar.Max.X = bar.Min.X + int(float64(bar.Dx())*float64(elapsed)/float64(p.Dur))
-		if !bar.Empty() {
-			r.roundRect(bar, min(bar.Dy(), bar.Dx())/2, accent)
-		}
+		r.seekBar(s.musicSeek, x, details.Max.X, middle+r.s(72), elapsed, p.Dur, surface, accent)
 		total := musicTime(p.Dur)
 		y := middle + r.s(94)
-		r.text(r.micro, musicTime(elapsed), x, y, quiet)
+		r.text(r.micro, musicTime(s.musicSeek.at(elapsed)), x, y, quiet)
 		r.text(r.micro, total, details.Max.X-r.width(r.micro, total), y, quiet)
 	}
 
@@ -125,6 +123,7 @@ func (r *renderer) modernNowPlaying(s scene) {
 	r.iconIn(back, backIcon, transportIcon, ink)
 	r.iconIn(play, toggle, transportIcon, ground)
 	r.iconIn(next, nextIcon, transportIcon, ink)
+	r.volumeButtonDraw(s, true)
 	r.footControls(r.doneButton().Min.Y - r.s(10))
 	onPhoto(func() {
 		r.cornerClockDated(s)

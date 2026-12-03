@@ -41,6 +41,9 @@ func (d *Display) openDrawer(tab int) {
 func (d *Display) closeDrawer() {
 	d.mu.Lock()
 	d.drawer, d.drawerPick = false, ""
+	// Whatever puts the drawer away for a page of its own (the settings, the dashboard, a page Home
+	// Assistant asked for) takes a panel's apps list down with it, so it does not come back after.
+	d.appsPop = false
 	d.mu.Unlock()
 	slog.Info("drawer closed")
 	d.wake()
@@ -119,6 +122,10 @@ func (d *Display) drawerRowTap(id string) {
 	}
 	if strings.HasPrefix(id, "todo:") {
 		d.todoTap(id)
+		return
+	}
+	if addon, ok := strings.CutPrefix(id, "addon:"); ok {
+		d.addonTileTap(addon)
 		return
 	}
 	kind, n, ok := strings.Cut(id, ":")

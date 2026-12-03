@@ -9,6 +9,7 @@ import (
 	"image/draw"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/image/font"
@@ -19,6 +20,7 @@ import (
 	"github.com/HuskerMinion/techo5/echod/internal/feature/btaudio"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/dashboard"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/home"
+	"github.com/HuskerMinion/techo5/echod/internal/feature/houseword"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/media"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/notify"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/phone"
@@ -42,6 +44,10 @@ var shade = color.RGBA{0x00, 0x00, 0x00, 0x90}
 
 // scene is one frame's worth of facts.
 type scene struct {
+	// notifyPulse is how strongly a ringing critical notification's card pulses red (notifyPulse), 0
+	// for none.
+	notifyPulse float64
+
 	streaming bool // the camera is being streamed (feature/camstream)
 	listening bool // the room is being listened to in a browser (feature/babymon)
 
@@ -57,6 +63,10 @@ type scene struct {
 	playing bool
 	paused  bool
 	muted   bool
+	// unlitMute is a mute on that no mute light shows: the software mute on the 2nd gen Show 8 on
+	// TECHO5's mainline kernel, whose red light is the button's latch alone (mute.UnlitMute). Show
+	// Microphone off never takes the pill away for it (micOffSaid).
+	unlitMute bool
 	// linkDown is what the device has lost, for the header to say: its Wi-Fi or Home Assistant
 	// (link_status.go). Empty while it has both.
 	linkDown string
@@ -67,6 +77,10 @@ type scene struct {
 	// volume is shown while it moves: the step out of media.VolumeSteps.
 	volume     int
 	showVolume bool
+	// volumeOf is the top of volume: this device's steps, or 100 for a followed player's percentage.
+	volumeOf int
+	// volSlider is the volume slider over Now Playing (volume_slider_show.go).
+	volSlider volumeSliderView
 
 	// update is the native firmware update dialog, shown above the current page.
 	updateActive   bool
@@ -78,6 +92,8 @@ type scene struct {
 	// The dashboard page, drawn instead of the clock while showDash is set: how it is shown, and
 	// when streamed, what arrived.
 	showDash    bool
+	showCast    bool // a phone is casting to the screen (cast.go)
+	showCastAsk bool // and the page is the question about a phone waiting to be accepted, for the tap's latch (castLatch)
 	dashHide    bool // the Show dashboard handle setting is off: no bar on the edge (#564)
 	dashAsked   bool // the dashboard a tap on the night screen opened (dashNight): shown over the night clock
 	dashMode    config.DashboardMode
@@ -136,6 +152,10 @@ type scene struct {
 	// qrscan is the QR scan while it is up (qrscan_page.go), over everything but a call.
 	qrscan *qrScanView
 
+	// portal is the sign-in page of a hotel's or guest network while it is up (portal_page.go), over
+	// everything but a call, a ring, the PIN pad and the setup page's questions.
+	portal *portalView
+
 	// radio feeds the drawer's Radio side and the now-playing screen; weather is on the clock when known.
 	radio   home.Radio
 	weather home.Weather
@@ -150,6 +170,8 @@ type scene struct {
 	nowPlaying    bool
 	modernMusic   bool
 	musicPosition media.Position
+	// musicSeek is how a place chosen on the page's bar is sent, if it can be (seekbar.go).
+	musicSeek seekView
 
 	// showDrawer is Cameras and Radio, in from the right over the idle page: drawerTab is which,
 	// drawerScroll how far its list is scrolled, drawerPick a list of choices open over it, and
@@ -158,7 +180,9 @@ type scene struct {
 	drawerTab    int
 	drawerScroll int
 	drawerPick   string
-	pickScroll   int
+	// appsPop draws a panel's apps list over the page (tablet_apps_panel.go).
+	appsPop    bool
+	pickScroll int
 
 	// popup is an event popped up over the screen (calendar_popup.go).
 	popup *hass.Event
@@ -176,7 +200,11 @@ type scene struct {
 	// showDeck is the deck page, deck what it shows (render_deck.go).
 	showDeck bool
 	custom   customView // a custom screen, when custom.name is set (custom_screens.go)
-	deck     deckView
+	// addonPage is an add-on's page, when one is up and nothing more pressing is; addonCard the newest
+	// add-on's card over the clock or the night clock (addon_screen.go).
+	addonPage *addonPageView
+	addonCard *addonCardView
+	deck      deckView
 
 	// alerts are the weather alerts at home and nearby (the clock's badge, the rain map's pills and
 	// outlines); showAlert is the alert page, on alertIdx of them, scrolled alertScroll lines (alerts.go).
@@ -247,6 +275,11 @@ type scene struct {
 	slideshowCaptions []home.PhotoCaption
 	// saverWeather puts the weather with the screensaver's clock (#502).
 	saverWeather bool
+	// saverCountdown draws how much of the photo's time has gone, saverDone of it (#656).
+	saverCountdown bool
+	saverDone      float64
+	// saverStep is how often the countdown has moved far enough to be drawn again (countdownStep).
+	saverStep time.Duration
 
 	// slideshowTrouble is why the slideshow has no photo, once it has given up looking; it sits in
 	// the footer so a folder that went away is visible rather than silently retried.
@@ -265,6 +298,9 @@ type scene struct {
 	// libraryWord is the word on the Now Playing page's Library button, back to the music library;
 	// empty for no button (no Music Assistant set up).
 	libraryWord string
+	// queue is the Queue button beside the star: Library is there and what plays is Music Assistant's
+	// (queueShown).
+	queue bool
 	// spoken is an audiobook or a podcast episode playing, as Music Assistant says (listening.go): the
 	// page's back and forward go 30 seconds, and Now Playing has its speed, as fast as speed.
 	spoken bool
@@ -301,9 +337,11 @@ type scene struct {
 	// setupAsking is the setup page asking something of whoever is at the device: a browser waiting to
 	// be let in, or takes of a word to start or a recording of them running (takes, when nobody is
 	// waiting to be let in). It is said on the screen so that a request for a press is never something
-	// only the browser knows about.
+	// only the browser knows about. join is an offer of the house word waiting for an answer here
+	// (feature/houseword), when no browser is waiting to be let in.
 	setupAsking bool
 	takes       takes.Card
+	join        houseword.Ask
 
 	// sunrise is how far the light before an alarm has come, 0 to 1, and sunriseFace whether the sun
 	// is drawn with a face on it.
@@ -319,11 +357,18 @@ type scene struct {
 	// video is the video player (feature/video); showVideo is its page, over everything but what covers
 	// it (videoCovered), and videoLive that page with its picture coming, when only its controls are
 	// drawn on the canvas; videoControls is the controls being up. showVideoAsk is the question about a
-	// DLNA video, videoAsk what it asks (render_video.go).
+	// DLNA video, videoAsk what it asks (render_video.go). videoSkip is a back and a forward on the
+	// controls, for a DLNA video whose controller is listening for them (dlna.VideoSkippable), and
+	// videoSeek the bar over them, for a video somebody can move through (seekbar.go). videoFit is the
+	// button for the way the picture takes the screen, for a video the player can start again where it
+	// is (videoFittableNow).
 	video         video.State
 	showVideo     bool
 	videoLive     bool
 	videoControls bool
+	videoSkip     bool
+	videoSeek     seekView
+	videoFit      bool
 	showVideoAsk  bool
 	videoAsk      videoAsk
 
@@ -334,11 +379,30 @@ type scene struct {
 // renderer draws scenes onto one canvas. Faces are made once: parsing a font is cheap, but
 // building a face at each size is not something to do per frame.
 type renderer struct {
+	// sheetFrames counts the settings screens drawn, under zmu, for a held stepper to tell a frame
+	// drawn since its step from one that was under way already (zoneFrameAt). The Show's alone: the
+	// Spot's settings have no held stepper.
+	sheetFrames uint64
+	// appsDrawn is whether the last frame drew a panel's apps list (apps_pop.go): only then do fingers go
+	// to it, since a page drawn instead of it (a camera, an alert, a turn) is what they are for. It is
+	// the last finished frame's, published as the frame ends: a tap while the next frame is still being
+	// drawn finds the list the screen shows (appsNext).
+	appsDrawn atomic.Bool
+	// appsNext is whether the frame being drawn has drawn the list, published to appsDrawn when it is done.
+	appsNext bool
+
 	nightBuf     *image.RGBA // the night layer kept between frames (nightLayerFor)
 	paint                    // the canvas, its size, and the settings screen's tap zones
 	climateParts             // the thermostat sheet's, where it was last drawn (climate_sheet.go)
 	fanParts                 // the fan sheet's, where it was last drawn (fan_sheet.go)
-	libParts                 // the music library's, where it was last drawn (library_sheet.go)
+
+	// portalPill is where the header's pill said the network wants a sign-in, in the last frame that drew
+	// it (portal_page.go): a tap there brings the notice back.
+	portalPillMu sync.Mutex
+	portalPill   image.Rectangle
+	// secrets is where the last frame showed the hotspot's password and code, covered in screenshots.
+	secrets  []image.Rectangle
+	libParts // the music library's, where it was last drawn (library_sheet.go)
 	// glow is the Glow style's images, kept between frames (glow.go).
 	glow glowBuffers
 	// nixie is the Nixie style's tubes, kept between frames (nixie.go).
@@ -359,6 +423,11 @@ type renderer struct {
 	// around the home clock (lcarsFrame).
 	lcarsDrawn bool
 
+	// addon is the add-on page's and card's layouts, and where they were last drawn (addon_screen.go);
+	// cardUp is a styled clock drawn this frame over one by day, whose box is short for it (render_styles.go).
+	addon  addonDrawn
+	cardUp bool
+
 	// deckZones are the deck's buttons where they were last drawn, in order, read by the touch
 	// goroutine under zmu (render_deck.go).
 	deckZones []image.Rectangle
@@ -368,8 +437,10 @@ type renderer struct {
 
 	// videoZones are the video page's controls where they were last drawn, under zmu, and videoOver
 	// what of the canvas goes over the picture (render_video.go).
-	videoZones []image.Rectangle
+	videoZones []videoZone
 	videoOver  image.Rectangle
+	// seekBars is the bar to seek on that a page drew, the video's or Now Playing's (seekbar.go).
+	seekBars seekBars
 
 	// callBarAt and hangAt are the call over the page and its Hang up where they were last drawn, under
 	// zmu, and empty when the frame drew none (render_callbar.go).
@@ -471,11 +542,15 @@ type renderer struct {
 	alertMax int             // how far the alert page could scroll in the frame last drawn
 	shapes   alertOverlay    // the alert shapes drawn over the rain map, kept while they stay the same
 	dateAt   image.Rectangle // the date under the clock, the same way: a tap there opens the calendar
+	timersAt image.Rectangle // the running timers on the clock, the same way: a tap there opens Alarms & Timers
 	nextAt   image.Rectangle // the Dashboard's next events, the same way: a tap there opens the agenda
 	popupAt  image.Rectangle // an event's pop-up, the same way: a tap on it takes it down
 	// cardsUnder is how many cards wait under the one this frame draws (cardsUnder), for its heading
 	// row to say; set by the frame before it draws the card.
 	cardsUnder int
+	// hintOff leaves the card's "tap to dismiss" out, for a card a tap does not put away (a critical
+	// notification's).
+	hintOff bool
 
 	// calHits are the calendar page's buttons, days and events as last drawn (render_calendar.go).
 	calMu         sync.Mutex
@@ -609,6 +684,12 @@ func (r *renderer) useFont() {
 // draw composes a whole frame. Everything is repainted: the canvas is small and a full paint is
 // simpler than tracking what changed.
 func (r *renderer) draw(s scene) {
+	// Published at the very end, after every overlay: cleared here, it left the list without its
+	// fingers for as long as each frame took to draw. A finger coming down asks for a frame (the press,
+	// press.go), and a tap lifts before a slow page (the Dashboard style on a Fire tablet) is done, so
+	// every tap found it false, put the list away and went to the clock under it, which opened it again.
+	r.appsNext = false
+	defer func() { r.appsDrawn.Store(r.appsNext) }()
 	r.useFont()
 	r.marked, r.footAt, r.lcarsDrawn = false, 0, false
 	r.press = s.press
@@ -617,6 +698,9 @@ func (r *renderer) draw(s scene) {
 	// drawn (publishSkip, registered before the overlays' own defers so it runs after them).
 	r.skipDrawn, r.skipDrawnOffer = image.Rectangle{}, skipOffer{}
 	defer r.publishSkip(s)
+	// The bar to seek on the same way: only one this frame draws, and from when it is done.
+	r.seekBars.begin()
+	defer r.seekBars.publish()
 	// The call over the page the same way: a frame that does not draw it leaves nothing of it to tap.
 	// What a frame draws is published only once it is done, so a tap while the next frame is drawn
 	// still finds the bar the screen shows, never the call page's hang-up below it.
@@ -626,6 +710,8 @@ func (r *renderer) draw(s scene) {
 	defer r.streamingDot(s)  // over everything, the update overlay included: deferred first, drawn last
 	defer r.updateOverlay(s) // Draw update overlay at the end of frame using defer
 
+	// Where an add-on's page or card was is nothing to tap once something else is drawn there.
+	r.addonClear(s)
 	if !s.showDeck {
 		// Where the deck's buttons were is nothing to tap once something else is drawn there.
 		r.zmu.Lock()
@@ -654,6 +740,8 @@ func (r *renderer) draw(s scene) {
 		if r.rainbowKept(s) {
 			// The page as it was, its taps as they were: only Rainbow is drawn again.
 			r.keepCallBar()
+			r.seekBars.keep() // the bar it drew too, so it is not drawn as one to seek on that takes no finger
+			r.appsNext = r.appsDrawn.Load()
 			r.turnCue(s)
 			return
 		}
@@ -664,6 +752,7 @@ func (r *renderer) draw(s scene) {
 	r.setWeatherAt(image.Rectangle{})
 	r.setTempAt(image.Rectangle{})
 	r.setDateAt(image.Rectangle{})
+	r.setTimersAt(image.Rectangle{})
 	r.setNextAt(image.Rectangle{})
 	r.setNextCard(image.Rectangle{}, time.Time{})
 	// The camera page's controls are tappable only in a frame that draws them, from when it is done.
@@ -671,6 +760,8 @@ func (r *renderer) draw(s scene) {
 	defer r.publishCameraTaps()
 	r.setPopupAt(image.Rectangle{})
 	r.clearAlertTaps()
+	r.setPortalPill(image.Rectangle{})
+	r.clearSecrets()
 	// The red night clock is the whole screen: nothing else, not even the header, is drawn over it.
 	// An alarm or a timer ringing puts the ringing page in its place, in the night's red, with its
 	// Stop and Snooze buttons (nightRingingPage). A call has lifted
@@ -704,9 +795,12 @@ func (r *renderer) draw(s scene) {
 	// A browser waiting to be let in: the answer is a tap here, since this device has no button for
 	// it. Under a call and under a ringing alarm, both of which are somebody already being answered.
 	if s.setupAsking {
-		if s.takes.Up() {
+		switch {
+		case s.takes.Up():
 			r.takesPage(s)
-		} else {
+		case s.join.Up():
+			r.joinPage(s)
+		default:
 			r.setupAskPage(s)
 		}
 		return
@@ -714,6 +808,12 @@ func (r *renderer) draw(s scene) {
 	// A DLNA video asking to be shown, the same way: an answer from somebody at the device.
 	if s.showVideoAsk {
 		r.videoAskPage(s)
+		return
+	}
+	// The sign-in page of a hotel's or guest network: its notice, and the hotspot a phone signs in
+	// through. Over the Wi-Fi page and the settings, where it is opened from as often as from the clock.
+	if s.portal != nil {
+		r.portalPage(s)
 		return
 	}
 	if s.bt.Pairing {
@@ -742,9 +842,10 @@ func (r *renderer) draw(s scene) {
 		}
 		// The card is in the middle and the strips along the bottom, so a reminder and an
 		// announcement can both be up at once. One card at a time: a reminder over a notification
-		// over an event's pop-up. The one drawn says how many wait under it.
+		// over an event's pop-up, but a critical notification over all of them, since it rings until
+		// it is answered and its buttons are how. The one drawn says how many wait under it.
 		r.cardsUnder = cardsUnder(s)
-		if s.showReminder {
+		if s.showReminder && !criticalOnTop(s.showNotification, s.notification) {
 			r.reminderCard(s)
 		} else if s.showNotification {
 			r.notifyCard(s)
@@ -797,8 +898,22 @@ func (r *renderer) draw(s scene) {
 		}
 		return
 	}
+	if s.addonPage != nil {
+		r.addonPage(s)
+		if s.showVolume {
+			r.volumeBar(s)
+		}
+		return
+	}
 	if s.custom.name != "" {
 		r.customPage(s)
+		if s.showVolume {
+			r.volumeBar(s)
+		}
+		return
+	}
+	if s.showCast {
+		r.castPage(s)
 		if s.showVolume {
 			r.volumeBar(s)
 		}
@@ -834,6 +949,9 @@ func (r *renderer) draw(s scene) {
 			// Over the dashboard as over the clock: the page stays behind it.
 			r.press.on = false
 			r.drawer(s)
+		}
+		if s.appsPop {
+			r.appsPopup(s)
 		}
 		if s.showVolume {
 			r.volumeBar(s)
@@ -888,6 +1006,10 @@ func (r *renderer) draw(s scene) {
 			onPhoto(func() { r.slideshowScreensaverPage(s) })
 		} else if s.nowPlaying {
 			r.nowPlaying(s)
+			if s.showDrawer || s.appsPop {
+				// What slides in over the page takes the fingers there: its bar is not one to seek on.
+				r.seekBars.begin()
+			}
 		} else {
 			// walnut is read inside, so the patches are made of the palette onPhoto puts in force.
 			page := func() { r.readableOver(behind, walnut, slideshowWash, func() { r.bigClock(s) }) }
@@ -915,12 +1037,19 @@ func (r *renderer) draw(s scene) {
 	}
 	if clock {
 		r.pressClock(s)
+		r.addonCard(s)
 	}
 	if s.strip && s.phase == "idle" && s.sunrise == 0 {
 		r.musicStrip(s)
 	}
 	if s.showDrawer {
 		r.drawer(s)
+	}
+	if s.appsPop {
+		r.appsPopup(s)
+	}
+	if s.volSlider.open {
+		r.volumeSlider(s)
 	}
 	if s.showVolume {
 		r.volumeBar(s)
@@ -936,9 +1065,13 @@ func (r *renderer) volumeBar(s scene) {
 	full := r.w - 2*r.margin
 	y0, thick := top+r.s(56), r.s(14)
 	draw.Draw(r.dst, image.Rect(r.margin, y0, r.margin+full, y0+thick), image.NewUniform(ember), image.Point{}, draw.Src)
-	fill := full * min(max(s.volume, 0), media.VolumeSteps) / media.VolumeSteps
+	of := s.volumeOf
+	if of <= 0 {
+		of = media.VolumeSteps
+	}
+	fill := full * min(max(s.volume, 0), of) / of
 	draw.Draw(r.dst, image.Rect(r.margin, y0, r.margin+fill, y0+thick), image.NewUniform(amber), image.Point{}, draw.Src)
-	pct := fmt.Sprintf("%d%%", s.volume*100/media.VolumeSteps)
+	pct := fmt.Sprintf("%d%%", s.volume*100/of)
 	r.text(r.small, pct, r.w-r.margin-r.width(r.small, pct), top+r.s(38), cream)
 }
 
@@ -1111,6 +1244,18 @@ func (r *renderer) bigClock(s scene) {
 		box, _ := r.nextUpRect(s)
 		base = min(base, box.Min.Y-r.s(102))
 	}
+	// An add-on's card takes the foot as the next-up card does: the clock, the date and the timers'
+	// line under it move up clear of it, the clock smaller where it must be (clockFaces).
+	if top := r.addonCardTop(s); top > 0 {
+		under := r.s(102)
+		if foot {
+			under = r.s(74)
+		}
+		if timers {
+			under = timersAt + r.s(18)
+		}
+		base = min(base, top-under)
+	}
 	switch {
 	case glance && s.strip:
 		// The chips' row over the music strip is small: the clock and date move up only a little more.
@@ -1238,6 +1383,22 @@ func (r *renderer) dateTapped(p image.Point) bool {
 	r.weatherMu.Lock()
 	defer r.weatherMu.Unlock()
 	return !r.dateAt.Empty() && p.In(r.dateAt)
+}
+
+// setTimersAt is where the running timers were drawn on the clock, whatever the timer style. A tap there
+// opens the Alarms & Timers card, which lists every one of them: the clock shows at most three and "+n"
+// for the rest, and a tap on them used to open nothing (D#850).
+func (r *renderer) setTimersAt(b image.Rectangle) {
+	r.weatherMu.Lock()
+	r.timersAt = b
+	r.weatherMu.Unlock()
+}
+
+// timersTapped is whether a tap at p landed on the clock's running timers, as last drawn.
+func (r *renderer) timersTapped(p image.Point) bool {
+	r.weatherMu.Lock()
+	defer r.weatherMu.Unlock()
+	return !r.timersAt.Empty() && p.In(r.timersAt)
 }
 
 func (r *renderer) setNextAt(b image.Rectangle) {
@@ -1372,11 +1533,12 @@ func (r *renderer) wordsIn(heard, reply string, said float64, top int, ink color
 	maxW := r.w - 2*r.margin
 	bottom := r.h - r.s(70)
 	if heard != "" {
+		heardRTL := isRTLText(heard)
 		for _, line := range r.wrap(r.small, "“"+heard+"”", maxW) {
 			if y+r.s(40) > bottom {
 				break
 			}
-			r.text(r.small, line, r.margin, y+r.s(30), dim)
+			r.text(r.small, line, r.lineStartXDir(r.small, line, heardRTL), y+r.s(30), dim)
 			y += r.s(42)
 		}
 		y += r.s(18)
@@ -1384,6 +1546,7 @@ func (r *renderer) wordsIn(heard, reply string, said float64, top int, ink color
 	if reply == "" {
 		return
 	}
+	replyRTL := isRTLText(reply)
 	face, lineH := r.body, r.s(52)
 	lines := r.wrap(face, reply, maxW)
 	if len(lines)*lineH > bottom-y {
@@ -1396,7 +1559,7 @@ func (r *renderer) wordsIn(heard, reply string, said float64, top int, ink color
 		lines = r.wrap(face, reply, maxW-r.width(face, " …"))
 	}
 	for _, line := range replyPage(lines, fit, said) {
-		r.text(face, line, r.margin, y+lineH-r.s(12), ink)
+		r.text(face, line, r.lineStartXDir(face, line, replyRTL), y+lineH-r.s(12), ink)
 		y += lineH
 	}
 }
@@ -1441,10 +1604,28 @@ func (r *renderer) headerAt(s scene, y int) {
 	w := r.width(r.tiny, line)
 	pad := r.s(14)
 	x := (r.w - w) / 2
-	r.roundButton(image.Rect(x-pad, y, x+w+pad, y+r.s(28)), float64(r.s(14)), walnut)
-	r.text(r.tiny, line, x, y+r.s(21), amber)
+	if at := r.addonPillAt(s); !at.Empty() {
+		// Over an add-on's page, in its name bar beside the way out, clear of the add-on's name.
+		x, y = at.Min.X+pad, at.Min.Y
+	}
+	fill, ink := walnut, amber
+	if s.micOffSaid() {
+		// The microphone off is red with black words, the way a mute light is red: 5.7 to 1, readable
+		// at the pill's size over any page. The night clock has no header (redClockPage returns before
+		// it), so this never lights a dark bedroom.
+		fill, ink = muteRed, color.RGBA{0, 0, 0, 0xff}
+	}
+	pill := image.Rect(x-pad, y, x+w+pad, y+r.s(28))
+	r.roundButton(pill, float64(r.s(14)), fill)
+	r.text(r.tiny, line, x, y+r.s(21), ink)
+	if s.linkDown == linkPortal {
+		r.setPortalPill(pill)
+	}
 	r.marked = true
 }
+
+// muteRed is the header pill's fill while the microphone is off.
+var muteRed = color.RGBA{0xf4, 0x43, 0x36, 0xff}
 
 // playingWord is what the footer says about the music: empty when nothing is playing.
 func playingWord(s scene) string {
@@ -1498,6 +1679,8 @@ func (r *renderer) footer(s scene) {
 		r.text(r.tiny, tr("record_wake_word"), r.margin, y, amber)
 	case s.setupAsking && s.takes.Up():
 		r.text(r.tiny, tr("record_takes_of_a_word"), r.margin, y, amber)
+	case s.setupAsking && s.join.Up():
+		r.text(r.tiny, tr("ui_house_word_offered"), r.margin, y, amber)
 	case s.setupAsking:
 		r.text(r.tiny, tr("ui_setup_footer_asking"), r.margin, y, amber)
 	case s.missed != "":

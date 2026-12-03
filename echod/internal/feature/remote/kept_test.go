@@ -34,6 +34,7 @@ var keptByRestore = map[string]keptSetting{
 	"video":                        {func(c *config.Config) { c.Video.On = true }, func(c config.Config) bool { return c.Video.On }},
 	"dlna_video":                   {func(c *config.Config) { c.Video.DLNA = true }, func(c config.Config) bool { return c.Video.DLNA }},
 	"sendspin":                     {func(c *config.Config) { c.Sendspin.Enabled = !c.Sendspin.Enabled }, nil},
+	"cast":                         {func(c *config.Config) { c.Cast.Enabled = true }, func(c config.Config) bool { return c.Cast.Enabled }},
 	"snapcast":                     {func(c *config.Config) { c.Snapcast.Enabled = true }, func(c config.Config) bool { return c.Snapcast.Enabled }},
 	"snapcast_server":              {func(c *config.Config) { c.Snapcast.Server = "192.168.1.30" }, func(c config.Config) bool { return c.Snapcast.Server != "" }},
 	"bluetooth_proxy":              {func(c *config.Config) { c.Bluetooth.Proxy = true }, func(c config.Config) bool { return c.Bluetooth.Proxy }},
@@ -47,11 +48,13 @@ var keptByRestore = map[string]keptSetting{
 	"assistant_replies_into_calls": {func(c *config.Config) { c.Home.CallReplies = true }, func(c config.Config) bool { return c.Home.CallReplies }},
 	"hear_call_under_assistant":    {func(c *config.Config) { c.Home.CallUnderlay = true }, func(c config.Config) bool { return c.Home.CallUnderlay }},
 	"phone_plain_sip":              {func(c *config.Config) { c.Home.PhonePlain = true }, func(c config.Config) bool { return c.Home.PhonePlain }},
+	"stop_word":                    {func(c *config.Config) { c.Wake.Stop.ID = "stopp" }, func(c config.Config) bool { return c.Wake.Stop.ID != "" }},
 	"hangup_word":                  {func(c *config.Config) { c.Wake.Hangup.ID = config.HangupStop }, func(c config.Config) bool { return c.Wake.Hangup.On() }},
 	"hangup_word_threshold":        {func(c *config.Config) { c.Wake.Hangup.Threshold = 0.6 }, func(c config.Config) bool { return c.Wake.Hangup.Threshold == 0.6 }},
 	"camera_live":                  {func(c *config.Config) { c.Home.CameraLive = true }, func(c config.Config) bool { return c.Home.CameraLive }},
 	"screen_camera_dot":            {func(c *config.Config) { c.Screen.CameraDotWatchedOnly = true }, func(c config.Config) bool { return c.Screen.CameraDotWatchedOnly }},
 	"keep_wake_clips":              {func(c *config.Config) { c.Wake.KeepClips = true }, func(c config.Config) bool { return c.Wake.KeepClips }},
+	"send_wake_direction":          {func(c *config.Config) { c.Wake.SendDirection = true }, func(c config.Config) bool { return c.Wake.SendDirection }},
 	"send_wake_clips_to": {func(c *config.Config) {
 		c.Wake.Send = config.WakeSend{Target: config.SendCustom, URL: "http://192.168.1.2", Token: "t"}
 	}, func(c config.Config) bool { return c.Wake.Send.Target != "" || c.Wake.Send.URL != "" }},
@@ -64,6 +67,7 @@ var keptByRestore = map[string]keptSetting{
 	"wake_call_1":                      {setWakeCall(0), wakeCall(0)},
 	"wake_call_2":                      {setWakeCall(1), wakeCall(1)},
 	"presence_detection":               {func(c *config.Config) { c.Presence.On = true }, func(c config.Config) bool { return c.Presence.On }},
+	"presence_sensitivity":             {func(c *config.Config) { c.Presence.Sensitivity = 80 }, func(c config.Config) bool { return c.Presence.Sensitivity == 80 }},
 	"gestures":                         {func(c *config.Config) { c.Presence.Gestures = true }, func(c config.Config) bool { return c.Presence.Gestures }},
 	"wake_word_on_home_assistant":      {func(c *config.Config) { c.Wake.OnHA.Stream = true }, func(c config.Config) bool { return c.Wake.OnHA.Stream }},
 	"confirm_wake_with_home_assistant": {func(c *config.Config) { c.Wake.OnHA.Confirm = true }, func(c config.Config) bool { return c.Wake.OnHA.Confirm }},
@@ -79,7 +83,6 @@ var keptByRestore = map[string]keptSetting{
 	"update_automatically":             {func(c *config.Config) { c.Update.AutoInstall = true }, func(c config.Config) bool { return c.Update.AutoInstall }},
 	"update_channel":                   {func(c *config.Config) { c.Update.Channel = "dev" }, func(c config.Config) bool { return c.Update.Channel == "dev" }},
 	"tailscale":                        {func(c *config.Config) { c.Tailscale.On = true }, func(c config.Config) bool { return c.Tailscale.On }},
-	"netbird":                          {func(c *config.Config) { c.Netbird.On = true }, func(c config.Config) bool { return c.Netbird.On }},
 }
 
 // notASetting is the read-only entities with no setting behind them for a file to carry: presses,

@@ -149,6 +149,9 @@ type Player struct {
 	// Mono uses the first lane; athena, which can play stereo, has a second lane and chain for its
 	// other driver, so stereo turns on and off while playing (SetStereo).
 	tuning *asp.Tuning
+	// chainDelay is how long the tuning holds the signal back where it says (lib/asp Chain.Delay, the
+	// Echo 2nd gen's), 0 where OutputExtra's estimate stands for it (outputExtra).
+	chainDelay time.Duration
 	// canStereo is a board with two internal drivers that can play stereo: athena. stereo is whether
 	// it does, which starts mono unless speaker.stereo is saved.
 	canStereo bool
@@ -158,9 +161,17 @@ type Player struct {
 	swapLR bool
 	chains []*asp.Chain
 	lanes  [][]float32
+	// heat is how hard the unit's thermal policy says to throttle the speaker, as the kernel's
+	// audio_cooler state, 0 to 3 (heat_cannoli.go); the write loop hands it to the chains.
+	heat atomic.Int32
+	// usHz is presence detection's ultrasound tone, 0 for none (ultrasound.go).
+	usHz atomic.Int32
 	// first is the volume curve to apply in front of the tuning, where this tuning has one
 	// (firstCurves); nil turns down what the tuning produced instead.
 	first *[VolumeSteps + 1]float64
+	// level is each step's level as a fraction of full volume, for the tuning to choose its filter by,
+	// where the unit's own curves say (vendor_volume.go); nil takes the step's share of the dial.
+	level *[VolumeSteps + 1]float64
 	// lifted is first with Louder top volume's lift (louder_top.go), where this tuning has one, and
 	// louderTop whether the switch is on.
 	lifted    *[VolumeSteps + 1]float64
@@ -286,6 +297,13 @@ func (p *Player) Detach(s Source) {
 	p.srcQuiet.Store(0)
 }
 
+// Source is the Source now attached, nil if none.
+func (p *Player) Source() Source {
+	p.srcMu.Lock()
+	defer p.srcMu.Unlock()
+	return p.src
+}
+
 // Written is the output frame index of the next frame to be handed to the card.
 func (p *Player) Written() uint64 { return p.written.Load() }
 
@@ -301,6 +319,22 @@ type ringReading struct {
 // mbcl.go), and the AFE's FIFO and the codec's DAC filters about another. Estimated from the parts,
 // not measured; a room that still sits a few milliseconds off another is where to look first.
 const OutputExtra = 3 * time.Millisecond
+
+// afterChain is OutputExtra without the limiter: the AFE's FIFO and the codec's DAC filters, for a
+// tuning that says its own delay.
+const afterChain = time.Millisecond
+
+// outputExtra is the path after the ring as it stands now. A tuning that says its own delay counts
+// that while it is in the path, and OutputExtra stands for every other.
+func (p *Player) outputExtra() time.Duration {
+	if p.chainDelay == 0 || !p.on.Load() || p.sink.Load() != nil {
+		return OutputExtra
+	}
+	if out, _ := p.outNow.Load().(Output); out != OutputSpeaker && out != OutputBoth {
+		return OutputExtra
+	}
+	return p.chainDelay + afterChain
+}
 
 // DefaultLatency is Latency when the card will not say: a full ring, which is what the write loop
 // keeps it at, and the path after it.
@@ -331,10 +365,10 @@ func (p *Player) Latency() time.Duration {
 func (p *Player) Position() (written uint64, latency time.Duration) {
 	r := p.ring.Load()
 	if r == nil {
-		return p.written.Load(), DefaultLatency
+		return p.written.Load(), DefaultLatency - OutputExtra + p.outputExtra()
 	}
 	left := time.Duration(r.frames)*time.Second/Rate - time.Since(r.at)
-	return r.written, max(left, 0) + OutputExtra
+	return r.written, max(left, 0) + p.outputExtra()
 }
 
 // stereoInternalSpeakers permits stereo only on athena after explicit opt-in.
@@ -391,6 +425,16 @@ func New() *Player {
 		p.lanes = append(p.lanes, make([]float32, period))
 	}
 	p.tuning = t
+	if d, ok := p.chains[0].Delay(); ok {
+		p.chainDelay = d
+	}
+	// Bass and Treble go through the vendor's own user EQ where the tuning has one (lib/asp usereq.go,
+	// the Echo 2nd gen), through TECHO5's shelves otherwise; say which, and why not where it failed.
+	if own, err := t.UserEQ(); own {
+		slog.Info("speaker tone is the tuning's own user EQ", "tuning", t.Name())
+	} else if err != nil {
+		slog.Warn("speaker tone falls back to TECHO5's shelves", "tuning", t.Name(), "err", err)
+	}
 	curve, ok := firstCurves[t.Name()]
 	if table := t.VolumeTable(); ownVolumeTable() && len(table) == VolumeSteps+1 {
 		// The unit's own curve, where its AFE.cfg has one (the 2nd gen Shows): the one Fire OS turns
@@ -398,6 +442,13 @@ func New() *Player {
 		// near -20 dB there.
 		copy(curve[:], table)
 		ok = true
+	}
+	if own, level, found := vendorVolume(t.Name()); found {
+		// The unit's own VolumeCurves.xml (the Echo 2nd gen): 0 dB at the top step, the filter
+		// chosen by level.
+		curve, ok = own, true
+		p.level = &level
+		slog.Info("speaker volume follows the unit's own curves", "tuning", t.Name(), "top_db", own[VolumeSteps])
 	}
 	if ok {
 		p.first = &curve
@@ -797,6 +848,7 @@ func (p *Player) Run(ctx context.Context) error {
 	p.amp(true)
 	slog.Info("playback path up", "output", out)
 	safe.Go("jack watcher", func() { p.watchJack(ctx) })
+	safe.Go("heat watcher", func() { p.watchHeat(ctx) })
 
 	silence := make([]byte, len(buf))
 	muted := 0 // periods written while an amplifier mute is still held
@@ -818,6 +870,7 @@ func (p *Player) Run(ctx context.Context) error {
 		}
 	}
 	upFor(cur)
+	var tone ultraTone
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -858,6 +911,9 @@ func (p *Player) Run(ctx context.Context) error {
 		if up != nil {
 			hw = up.S16LE(to, hw[:0])
 			to = hw
+			// Over the card's rate, above everything Rate can carry, and only into the copy the
+			// upsampler made: the sink and the echo reference never hear it.
+			tone.mix(hw, Channels, cur.rate, p.Ultrasound(), p.ultraLevel())
 		}
 		if cur.bits == 32 {
 			wide = widenS16(to, wide[:0])
@@ -886,7 +942,7 @@ func (p *Player) Run(ctx context.Context) error {
 			p.ring.Store(&ringReading{written: w, frames: int64(d), at: at})
 			if softRef && echoref.InUse() {
 				// The period's last frame is the card's newest: heard once the ring ahead of it plays.
-				echoref.Push(sent, Rate, at.Add(time.Duration(d)*time.Second/Rate+OutputExtra))
+				echoref.Push(sent, Rate, at.Add(time.Duration(d)*time.Second/Rate+p.outputExtra()))
 			}
 		} else {
 			p.ring.Store(nil)
@@ -1120,8 +1176,13 @@ func (p *Player) fill(buf []byte) {
 	// dial is picks the one it meant.
 	if tuned {
 		share := float64(step) / VolumeSteps
+		if p.level != nil {
+			share = p.level[max(0, min(step, VolumeSteps))]
+		}
+		heat := int(p.heat.Load())
 		for _, chain := range p.chains {
 			chain.Volume(share)
+			chain.Throttle(heat)
 		}
 		want, _ := p.tone.Load().(asp.Tone)
 		if p.clearer.Load() && p.speaking.Load() > 0 {
@@ -1699,6 +1760,15 @@ func (p *Player) Bell(step int, level float64, notes ...Note) {
 	p.bellStep.Store(int32(max(0, min(step, VolumeSteps))))
 	p.mu.Lock()
 	p.bell = mix(p.bell, out)
+	p.mu.Unlock()
+}
+
+// DropBell drops the chime still queued without ending the ring: a hush (feature/ring) wants its gap
+// now, where skipping the next round alone left the round playing sound on, three seconds of it for a
+// recorded timer sound, over the word said into it (#852).
+func (p *Player) DropBell() {
+	p.mu.Lock()
+	p.bell = nil
 	p.mu.Unlock()
 }
 
