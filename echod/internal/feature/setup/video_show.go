@@ -13,7 +13,7 @@ import (
 	"github.com/HuskerMinion/techo5/echod/internal/feature/video"
 )
 
-// videoSection is the video player on the Screen & Photos tab: the two switches, and the addresses
+// videoSection is the video player on the Screen tab: the two switches, and the addresses
 // DLNA videos were allowed from, which can be forgotten.
 func videoSection(w http.ResponseWriter, token string) {
 	c := config.Get().Video
@@ -23,8 +23,9 @@ func videoSection(w http.ResponseWriter, token string) {
 		}
 		return ""
 	}
-	fmt.Fprint(w, `<fieldset><legend>Video</legend><form method="post" action="/setup/save">`)
-	hidden(w, token, "video", "photos")
+	sectionOpen(w, "video", "Video", videoSummary(c, video.Installed())...)
+	fmt.Fprint(w, `<form method="post" action="/setup/save">`)
+	hidden(w, token, "video")
 	fmt.Fprint(w, `<p class="note" style="margin-top:0">Play a video full screen, with its sound, from an
 	  address on your network or the internet. Home Assistant sends one with the play_video action.
 	  H.264 at 720p or less plays best.</p>`)
@@ -54,14 +55,22 @@ func videoSection(w http.ResponseWriter, token string) {
 		fmt.Fprintf(w, `</ul><p><label><input type="checkbox" name="forget" value="yes" style="width:auto"> Forget the %d %s
 		 allowed to send videos, so each asks again</label></p>`, n, plural(n, "address", "addresses"))
 	}
-	fmt.Fprint(w, `<p><button type="submit">Save</button></p></form></fieldset>`)
+	fmt.Fprint(w, `<p><button type="submit">Save</button></p></form>`)
+	sectionClose(w)
 }
 
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
+// videoSummary is the line on the shut card: whether videos play, and from DLNA too; or that this
+// device's software has no player yet.
+func videoSummary(c config.Video, installed bool) []string {
+	switch {
+	case !installed:
+		return []string{"No video player yet"}
+	case !c.On:
+		return []string{"Off"}
+	case c.DLNA:
+		return []string{"On", "DLNA video on"}
 	}
-	return many
+	return []string{"On"}
 }
 
 func saveVideo(r *http.Request) string {

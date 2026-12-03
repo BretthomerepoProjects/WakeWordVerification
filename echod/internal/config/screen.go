@@ -40,6 +40,10 @@ type Screen struct {
 	// waits for a touch. (#397)
 	NightInfo bool `json:"night_info,omitempty"`
 
+	// NoNightAlarm leaves the next alarm off an Echo Show 5's or Show 8's night clock, which otherwise shows it under
+	// the time in the night's own dim red (on unless this is set; display/night_alarm.go, #619).
+	NoNightAlarm bool `json:"no_night_alarm,omitempty"`
+
 	// IgnoreRoomLights has the screen's light in Home Assistant described as a configuration entity, so
 	// it stands apart from the room's lights, and the Screen power switch is what a voice names
 	// (feature/display, screen_room.go). Off, the usual, the light stands with the room's lights as it
@@ -90,6 +94,9 @@ type Screen struct {
 
 	// Clock24 shows times on the screen as 15:04 instead of 3:04 PM.
 	Clock24 bool `json:"clock_24,omitempty"`
+	// NoAMPM leaves the AM/PM off a 12-hour clock face: 3:04 alone. Times within a line of text (an
+	// alarm's, an event's) keep theirs, where a bare 7:00 could be either. No effect on a 24-hour clock.
+	NoAMPM bool `json:"no_ampm,omitempty"`
 
 	// CameraMinutes is how long a camera opened from the screen stays up: 0 for the default minute,
 	// -1 until it is tapped closed.
@@ -335,6 +342,10 @@ func (w ScreenWriter) NightInfo(v bool) error {
 	return w.st.Update(func(c *Config) { c.Screen.NightInfo = v })
 }
 
+func (w ScreenWriter) NoNightAlarm(v bool) error {
+	return w.st.Update(func(c *Config) { c.Screen.NoNightAlarm = v })
+}
+
 func (w ScreenWriter) NightTapLifts(v bool) error {
 	return w.st.Update(func(c *Config) { c.Screen.NightTapLifts = v })
 }
@@ -380,6 +391,11 @@ func (w ScreenWriter) Welcomed(v bool) error {
 
 func (w ScreenWriter) Clock24(v bool) error {
 	return w.st.Update(func(c *Config) { c.Screen.Clock24 = v })
+}
+
+// ClockFormat sets the 24-hour clock and the AM/PM together, as one choice.
+func (w ScreenWriter) ClockFormat(h24, noAMPM bool) error {
+	return w.st.Update(func(c *Config) { c.Screen.Clock24, c.Screen.NoAMPM = h24, noAMPM })
 }
 
 func (w ScreenWriter) CameraMinutes(v int) error {

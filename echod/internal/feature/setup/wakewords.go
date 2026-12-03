@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/HuskerMinion/techo5/echod/internal/config"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/wakeword"
@@ -27,18 +28,18 @@ var models = wake.Lib
 // wakeWordsSection lists the wake words on the device, with Remove for the ones sent from here, and
 // takes a new one.
 func wakeWordsSection(w http.ResponseWriter, token string) {
-	fmt.Fprint(w, `<fieldset><legend>Wake words of your own</legend>`)
 	ours := models().Ours()
+	sectionOpen(w, "wakewords", "Wake words of your own", wakeWordsSummary(ours)...)
 	if len(ours) == 0 {
 		fmt.Fprint(w, `<p style="margin-top:0">None on the device yet.</p>`)
 	}
 	for _, m := range ours {
 		fmt.Fprint(w, `<form method="post" action="/setup/save" style="margin:0">`)
-		hidden(w, token, "wakeword-remove", "sound")
+		hidden(w, token, "wakeword-remove")
 		fmt.Fprintf(w, `<input type="hidden" name="id" value="%s"><p style="margin:.3em 0"><strong>%s</strong>
 		 <span class="note">(%s)</span>`, html.EscapeString(m.ID), html.EscapeString(m.Phrase), html.EscapeString(m.ID))
 		if m.Uploaded {
-			fmt.Fprint(w, ` sent from this page <button type="submit" class="quiet" style="margin-left:.5em">Remove</button>`)
+			fmt.Fprint(w, ` sent from this page <button type="submit" class="quiet danger" style="margin-left:.5em">Remove</button>`)
 		} else {
 			fmt.Fprint(w, ` <span class="note">came with the device or from Home Assistant</span>`)
 		}
@@ -66,7 +67,24 @@ func wakeWordsSection(w http.ResponseWriter, token string) {
 	     if (r.ok) setTimeout(() => location.reload(), 1500);
 	   } catch (e) { say.textContent = 'It could not be sent.'; }
 	 });
-	 </script></fieldset>`, token)
+	 </script>`, token)
+	sectionClose(w)
+}
+
+// wakeWordsSummary is the line on the shut card: the wake words on the device, by their phrases.
+func wakeWordsSummary(ours []wake.Model) []string {
+	var names []string
+	for _, m := range ours {
+		name := m.Phrase
+		if name == "" {
+			name = m.ID
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return []string{"None added"}
+	}
+	return []string{strings.Join(names, ", ")}
 }
 
 // tooLarge is whether err is a request body stopped at the most it may be (http.MaxBytesReader).

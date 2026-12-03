@@ -13,7 +13,7 @@ import (
 	"github.com/HuskerMinion/techo5/echod/internal/lib/palette"
 )
 
-// The screen's themes, on Screen & Photos where the screen has them (the Show): the dark mode's theme
+// The screen's themes, on Screen where the screen has them (the Show): the dark mode's theme
 // and the light mode's, which of the two the screen wears, and the custom colors, each a color picker
 // with its #rrggbb beside it. The colors start from the theme the screen wears now, and Match the accent
 // fills the other four in from the accent (palette.Derive), to be changed after as anybody likes.
@@ -78,6 +78,21 @@ func themeNames(light bool) []string {
 	return out
 }
 
+// themeSummary is the line on the shut card: the mode, and the theme or themes it wears.
+func themeSummary(sc config.Screen, auto bool) []string {
+	dark, light := sc.ThemeFor(false), sc.ThemeFor(true)
+	if dark == "" {
+		dark = config.DefaultTheme
+	}
+	switch {
+	case sc.ThemeMode == config.ThemeModeLight:
+		return []string{"Light", light}
+	case sc.ThemeMode == config.ThemeModeAuto && auto:
+		return []string{"Auto", dark + " and " + light}
+	}
+	return []string{"Dark", dark}
+}
+
 // themeOptions writes a select's options for the themes, the one named selected.
 func themeOptions(w http.ResponseWriter, names []string, now string) {
 	for _, n := range names {
@@ -91,8 +106,9 @@ func themeSection(w http.ResponseWriter, token string) {
 		return
 	}
 	sc := config.Get().Screen
-	fmt.Fprint(w, `<fieldset><legend>Themes</legend><form method="post" action="/setup/save">`)
-	hidden(w, token, "themes", "photos")
+	sectionOpen(w, "themes", "Themes", themeSummary(sc, tc.Auto)...)
+	fmt.Fprint(w, `<form method="post" action="/setup/save">`)
+	hidden(w, token, "themes")
 	fmt.Fprint(w, `<label for="darktheme">Dark theme</label><select id="darktheme" name="dark">`)
 	themeOptions(w, themeNames(false), sc.ThemeFor(false))
 	fmt.Fprint(w, `</select><label for="lighttheme">Light theme</label><select id="lighttheme" name="light">`)
@@ -116,7 +132,7 @@ func themeSection(w http.ResponseWriter, token string) {
 	start := pageColors()
 	forLight := tc.LightNow != nil && tc.LightNow()
 	fmt.Fprint(w, `<h3>Custom colors</h3><form method="post" action="/setup/save">`)
-	hidden(w, token, "theme-colors", "photos")
+	hidden(w, token, "theme-colors")
 	for i, c := range start.Hex() {
 		k := colorRoles[i].key
 		fmt.Fprintf(w, `<label for="hex-%s">%s</label>
@@ -153,14 +169,18 @@ func themeSection(w http.ResponseWriter, token string) {
 	       const r = await fetch('/setup/theme-match?accent=' + encodeURIComponent(accent) + '&light=' + light);
 	       if (!r.ok) { say.textContent = await r.text(); return; }
 	       const c = await r.json();
+	       const deeper = hex.test(c.accent || '') && c.accent.toLowerCase() !== accent.toLowerCase();
 	       for (const k of keys) {
-	         if (k !== 'accent' && hex.test(c[k] || '')) { el('hex-' + k).value = c[k]; el('pick-' + k).value = c[k]; }
+	         if (hex.test(c[k] || '')) { el('hex-' + k).value = c[k]; el('pick-' + k).value = c[k]; }
 	       }
-	       say.textContent = 'Filled in from the accent. Use these colors to keep them.';
+	       say.textContent = deeper
+	         ? 'Filled in from the accent, which was made deeper so it can be read on a light ground. Use these colors to keep them.'
+	         : 'Filled in from the accent. Use these colors to keep them.';
 	     } catch (e) { say.textContent = 'The colors could not be worked out.'; }
 	   });
 	 })();
-	 </script></fieldset>`)
+	 </script>`)
+	sectionClose(w)
 }
 
 // saveThemes saves the dark and light themes and the mode.

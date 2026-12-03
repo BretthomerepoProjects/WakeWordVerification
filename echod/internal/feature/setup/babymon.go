@@ -17,27 +17,36 @@ func init() {
 	saves["babylight"] = saveBabyLight
 }
 
-// babySection is the baby monitor (feature/babymon), on the Privacy & Security tab of a device with
+// babySection is the baby monitor (feature/babymon), on the Privacy tab of a device with
 // microphones: whether it is on, the link to listen with, and a new link. The switch itself is on the
 // device's screen and in Home Assistant, not here: this page never turns a microphone on.
 func babySection(w http.ResponseWriter, token string) {
 	if !layout.HasMicrophone() {
 		return
 	}
-	fmt.Fprint(w, `<fieldset id="baby"><legend>Baby monitor</legend>`)
 	s := config.Get().Security
-	if !s.Baby || s.BabyKey == "" {
+	on := s.Baby && s.BabyKey != ""
+	listening := 0
+	if on {
+		listening = babymon.Get().Count()
+	}
+	light := babymon.LightName(s.BabyLight)
+	if light == babymon.LightNames()[0] {
+		light = "" // as it comes: not worth the room on the card's line
+	}
+	sectionOpen(w, "baby", "Baby monitor", babySummary(on, listening, light)...)
+	if !on {
 		fmt.Fprint(w, `<p style="margin:0">The baby monitor is off. Turn on <strong>Baby monitor</strong> under
 		 Privacy &amp; Security, on the device's screen or in Home Assistant, and its link shows here.</p>`)
 	} else {
-		n := babymon.Get().Count()
+		n := listening
 		fmt.Fprintf(w, `<p style="margin:0">The baby monitor is <strong>on</strong>: %d listening now (up to %d).</p>
 		 <p>Open this link in a browser on your Wi-Fi, and tap Listen:</p>
 		 <p><a id="babylink" href="/baby?k=%s" style="word-break:break-all">/baby?k=%s</a></p>
 		 <script>var a=document.getElementById('babylink');a.textContent=location.origin+a.getAttribute('href');</script>
 		 <form method="post" action="/setup/save">`, n, babymon.Max, html.EscapeString(s.BabyKey), html.EscapeString(s.BabyKey))
-		hidden(w, token, "babylink", "privacy")
-		fmt.Fprint(w, `<p><button type="submit">New link</button></p></form>`)
+		hidden(w, token, "babylink")
+		fmt.Fprint(w, `<p><button type="submit" class="danger">New link</button></p></form>`)
 	}
 	fmt.Fprint(w, `<p class="note">With it on, anyone on your home network who has the link can hear this room, live, in
 	 a browser: the same sound the wake word hears, after echo cancellation. Keep the link private, as you
@@ -47,13 +56,27 @@ func babySection(w http.ResponseWriter, token string) {
 	 sensor, and the mute button stops the sound at once. A new link ends every listener and stops the old
 	 link working. Voice keeps working while someone listens.</p>`)
 	babyLightForm(w, token, s.BabyLight)
-	fmt.Fprint(w, `</fieldset>`)
+	sectionClose(w)
+}
+
+// babySummary is the line on the shut card: Off, or On with how many are listening now and the light
+// it shows them by when that is not the light as it comes. The link, whose key is as good as a
+// password, is never on it.
+func babySummary(on bool, listening int, light string) []string {
+	if !on {
+		return []string{"Off"}
+	}
+	out := []string{"On", fmt.Sprintf("%d listening", listening)}
+	if light != "" {
+		out = append(out, "light "+light)
+	}
+	return out
 }
 
 // babyLightForm is the Baby monitor light choice, with what Dimmest and Off give up.
 func babyLightForm(w http.ResponseWriter, token, now string) {
 	fmt.Fprint(w, `<form method="post" action="/setup/save">`)
-	hidden(w, token, "babylight", "privacy")
+	hidden(w, token, "babylight")
 	fmt.Fprint(w, `<label for="babylight">Baby monitor light</label><select id="babylight" name="babylight">`)
 	for _, name := range babymon.LightNames() {
 		fmt.Fprintf(w, `<option%s>%s</option>`, selected(name == babymon.LightName(now)), html.EscapeString(name))
