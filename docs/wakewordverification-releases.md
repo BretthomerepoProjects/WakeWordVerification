@@ -25,6 +25,32 @@ The first project build is installed locally on the designated Spot after host v
 
 ## Before publishing
 
+### December 3 upstream integration
+
+The firmware integrates upstream TECHO5 through `abce6fdc1b09cab9105ffb96bdf146a7da67d453`
+(v1.6.62), with the project wake verifier and monitoring retained. Releases are
+Spot `v1.4.34-stt.17`, Show `v1.6.34-stt.12`, and Dot `v1.0.61-stt.12`.
+These project version prefixes identify their existing device release lines;
+the source revision records the integrated upstream baseline.
+
+With verification enabled, the flow remains wake word → STT approval → tone →
+command. A rejected candidate stays silent. The verified path suppresses the
+upstream early chime, waits for Assist to open its run, and retains command
+audio from the end of the approved tone. Tests cover arbitration without an
+early chime and preservation of the first command audio.
+
+Existing settings and credentials are retained. New optional casting and wake
+direction settings default off. Scheduled firmware installation remains
+disabled in project builds; use Home Assistant to install updates manually.
+The images retain the prior rootfs packages, drivers, vendor support, and
+monitoring tools. This is a daemon integration, not an upgrade of those packages.
+
+Spot 1 is the pilot. The Show and Dot feeds are prepared for manual installation;
+those devices have not been installed as part of this rollout. The upstream
+add-on catalog currently fails signature validation against the project's
+release key, so catalog installation remains unavailable pending separate
+catalog trust support. No catalog signature check is bypassed.
+
 Compare the candidate with the last known-good build for the same board using
 `python3 tools/verify-wakeword-release.py PREVIOUS_ROOTFS PREVIOUS_DAEMON ROOTFS DAEMON`.
 Use the published package and its matching daemon for the baseline. This check
