@@ -24,7 +24,8 @@ func sshSection(w http.ResponseWriter, token string) {
 	case state.SSHRunning:
 		status = "Stopping"
 	}
-	fmt.Fprintf(w, `<fieldset><legend>SSH</legend>
+	sectionOpen(w, "ssh", "SSH", status)
+	fmt.Fprintf(w, `
 	 <p>Status: %s</p>
 	 <form method="post" action="/setup/ssh">
 	  <input type="hidden" name="token" value="%s">
@@ -33,7 +34,8 @@ func sshSection(w http.ResponseWriter, token string) {
 	   <button name="operation" value="enable">Save key and enable SSH</button>
 	   <button name="operation" value="disable">Disable SSH</button>
 	  </div>
-	 </form></fieldset>`, status, html.EscapeString(token))
+	 </form>`, status, html.EscapeString(token))
+	sectionClose(w)
 }
 
 func (f *Feature) saveSSH(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +57,7 @@ func (f *Feature) saveSSH(w http.ResponseWriter, r *http.Request) {
 	switch r.PostFormValue("operation") {
 	case "enable":
 		if err := security.Get().EnableLocalSSH(r.PostFormValue("public_key")); err != nil {
-			http.Redirect(w, r, back("privacy", "problem", "Could not enroll the SSH public key."), http.StatusSeeOther)
+			http.Redirect(w, r, back("ssh", "problem", "Could not enroll the SSH public key."), http.StatusSeeOther)
 			return
 		}
 	case "disable":

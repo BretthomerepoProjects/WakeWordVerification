@@ -18,23 +18,27 @@ func init() { routes["/setup/monitoring"] = (*Feature).saveMonitoring }
 func monitoringSection(w http.ResponseWriter, token string) {
 	cfg := config.Get().Monitoring
 	exporter, logs := monitoring.Status()
-	fmt.Fprintf(w, `<fieldset><legend>Node Exporter</legend><p>Status: %s</p>
+	sectionOpen(w, "node-exporter", "Node Exporter", exporter)
+	fmt.Fprintf(w, `<p>Status: %s</p>
 	<form method="post" action="/setup/monitoring">
 	<input type="hidden" name="token" value="%s"><input type="hidden" name="service" value="exporter">
 	<label>Prometheus scraper IPv4 address <input name="address" value="%s"></label>
 	<label>Listen port <input type="number" name="port" min="1" max="65535" value="%d"></label>
 	<button name="enabled" value="1">Save and enable</button><button name="enabled" value="0">Disable</button>
-	</form></fieldset>`, html.EscapeString(exporter), html.EscapeString(token),
+	</form>`, html.EscapeString(exporter), html.EscapeString(token),
 		html.EscapeString(cfg.Exporter.Source), defaultMonitoringPort(cfg.Exporter.Port, 9100))
-	fmt.Fprintf(w, `<fieldset><legend>Log forwarding</legend><p>Status: %s</p>
+	sectionClose(w)
+	sectionOpen(w, "log-forwarding", "Log forwarding", logs)
+	fmt.Fprintf(w, `<p>Status: %s</p>
 	<form method="post" action="/setup/monitoring">
 	<input type="hidden" name="token" value="%s"><input type="hidden" name="service" value="logs">
 	<label>Syslog collector IPv4 address <input name="address" value="%s"></label>
 	<label>Collector TCP port <input type="number" name="port" min="1024" max="65535" value="%d"></label>
 	<label>Syslog hostname <input name="hostname" maxlength="63" value="%s"></label>
 	<button name="enabled" value="1">Save and enable</button><button name="enabled" value="0">Disable</button>
-	</form></fieldset>`, html.EscapeString(logs), html.EscapeString(token),
+	</form>`, html.EscapeString(logs), html.EscapeString(token),
 		html.EscapeString(cfg.Logs.Collector), defaultMonitoringPort(cfg.Logs.Port, 1514), html.EscapeString(cfg.Logs.Hostname))
+	sectionClose(w)
 }
 
 func defaultMonitoringPort(port, fallback uint16) uint16 {
@@ -67,7 +71,7 @@ func (f *Feature) saveMonitoring(w http.ResponseWriter, r *http.Request) {
 	}
 	port, portErr := strconv.ParseUint(r.PostFormValue("port"), 10, 16)
 	if enabled == "1" && (portErr != nil || port == 0) {
-		http.Redirect(w, r, back("privacy", "problem", "Enter a valid TCP port."), http.StatusSeeOther)
+		http.Redirect(w, r, back("node-exporter", "problem", "Enter a valid TCP port."), http.StatusSeeOther)
 		return
 	}
 	cfg := config.Get().Monitoring
@@ -92,7 +96,7 @@ func (f *Feature) saveMonitoring(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		http.Redirect(w, r, back("privacy", "problem", err.Error()), http.StatusSeeOther)
+		http.Redirect(w, r, back("node-exporter", "problem", err.Error()), http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/setup?tab=privacy", http.StatusSeeOther)

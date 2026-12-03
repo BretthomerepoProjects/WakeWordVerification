@@ -238,6 +238,7 @@ func nav(w http.ResponseWriter, on string, cards []card) {
 // uploads, the settings file, sharing, the takes, the history, the remote key), and the ones several
 // forms share (sectionFor).
 var tabFor = map[string]string{
+	"ssh": "privacy", "node-exporter": "privacy", "log-forwarding": "privacy",
 	"speaker": "sound", "stations": "sound", "music": "sound", "streaming": "sound", "bluetooth": "sound",
 	"sound-play": "sound", "sound-remove": "sound", "sounds": "sound",
 

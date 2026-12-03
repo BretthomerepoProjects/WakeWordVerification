@@ -1,11 +1,35 @@
 package voice
 
 import (
+	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/HuskerMinion/techo5/echod/internal/config"
+	"github.com/HuskerMinion/techo5/echod/internal/hardware/mic"
 )
+
+func TestVerifiedCommandKeepsItsFirstAudioWithConfiguredTone(t *testing.T) {
+	config.Use(filepath.Join(t.TempDir(), "state.json"))
+	if err := config.Set().Wake(0).Tone(config.ToneHA); err != nil {
+		t.Fatal(err)
+	}
+	c := &conversation{source: mic.New(), out: make(chan func() error, 1024), events: make(chan event, 64)}
+	be := &sink{}
+	frames := make(chan []int16)
+	close(frames)
+	pre := []int16{1234, 2345, 3456}
+	c.pump(context.Background(), be, 0, false, false, false, "verified", -1, 0, pre, frames, true)
+	for len(c.out) > 0 {
+		if err := (<-c.out)(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if be.samples != len(pre) {
+		t.Fatalf("sent %d command samples, want %d", be.samples, len(pre))
+	}
+}
 
 func TestVerifiedCueShowsListeningBeforeOpeningAssist(t *testing.T) {
 	w := newWatcher(t, config.OnHA{})

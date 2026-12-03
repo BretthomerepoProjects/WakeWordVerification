@@ -2176,13 +2176,13 @@ func toneEnds(slot int, followUp bool) time.Duration {
 // the turn opens comes after all of the history; one played at the word, while the devices decided
 // which of them answers, is inside it, and what was said after it is history the turn would otherwise
 // drop (without the canceller) or hear while it was still deaf to the sound (with it).
-func (c *conversation) pump(ctx context.Context, be backend, slot int, followUp, continued, hold bool, id string, chimed, afterAsk time.Duration, pre []int16, frames <-chan []int16, verified ...bool) {
+func (c *conversation) pump(ctx context.Context, be backend, slot int, followUp, continued, hold bool, id string, chimed, afterAsk time.Duration, pre []int16, frames <-chan []int16, verified bool) {
 	buf := make([]byte, 0, mic.FrameSamples*2)
 
 	// early is a sound already played, and over where it stops mattering to the microphones, in
 	// samples from the start of the history: past its end while it still sounds, before its start
 	// once it had ended before the history began.
-	early := chimed >= 0 && wakeword.Tones(slot, followUp) && !(len(verified) > 0 && verified[0])
+	early := chimed >= 0 && wakeword.Tones(slot, followUp) && !verified
 	var over int
 	if early {
 		over = len(pre) - samplesIn(chimed) + samplesIn(toneEnds(slot, followUp))
@@ -2257,7 +2257,7 @@ func (c *conversation) pump(ctx context.Context, be backend, slot int, followUp,
 	// if anything, is waited out on the clock.
 	var deafUntil time.Time
 	watching := false
-	if tone := wakeword.Tones(slot, followUp) && !(len(verified) > 0 && verified[0]); tone && !hold {
+	if tone := wakeword.Tones(slot, followUp) && !verified; tone && !hold {
 		watching = true
 		if early {
 			deafUntil = clock().Add(durationOf(rest))

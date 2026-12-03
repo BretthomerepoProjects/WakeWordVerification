@@ -236,6 +236,10 @@ func TestOnlyWinningWakeRunsSTTVerification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHouse(t)
 			verified := 0
+			h.n.chime = func(int) time.Time {
+				t.Fatal("the wake chimed before STT approval")
+				return time.Time{}
+			}
 			h.n.WokeVerified(0, h.now, func() { verified++ })
 			if verified != 0 {
 				t.Fatal("verification started before nearest-device selection")

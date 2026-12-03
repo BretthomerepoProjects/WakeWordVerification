@@ -52,3 +52,38 @@ jobs:
         run: |
           python3 tools/test_thinksmart_firmware.py
           python3 tools/test_install_thinksmart.py
+
+  firmware-regression:
+    name: Firmware regression (${{ matrix.device }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: Spot
+            tags: spot,wakewordverification
+          - device: Show
+            tags: firmwaremonitoring,wakewordverification
+          - device: Dot
+            tags: dot,firmwaremonitoring,wakewordverification
+    defaults:
+      run:
+        working-directory: echod
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: echod/go.sum
+      - name: Test all packages with release features enabled
+        env:
+          BUILD_TAGS: ${{ matrix.tags }}
+        run: go test -tags "$BUILD_TAGS" ./...
+      - name: Cross-compile the release daemon
+        env:
+          BUILD_TAGS: ${{ matrix.tags }}
+          GOOS: linux
+          GOARCH: arm
+          GOARM: '7'
+          CGO_ENABLED: '0'
+        run: go build -tags "$BUILD_TAGS" ./cmd/echod
