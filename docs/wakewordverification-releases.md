@@ -45,7 +45,14 @@ disabled in project builds; use Home Assistant to install updates manually.
 The images retain the prior rootfs packages, drivers, vendor support, and
 monitoring tools. This is a daemon integration, not an upgrade of those packages.
 
-Spot 1 is the pilot. The Show and Dot feeds are prepared for manual installation;
+Spot 1 installed `.17` through Home Assistant, booted slot A, and completed its
+boot-health trial with the slot marked good. Its running daemon SHA-256 matches
+the published artifact. The pre-update settings comparison found only the new
+disabled casting section, the language-migration marker, and the reported
+firmware version; STT verification remains enabled. Physical command testing
+is awaiting owner confirmation.
+
+The Show and Dot feeds are prepared for manual installation;
 those devices have not been installed as part of this rollout. The upstream
 add-on catalog currently fails signature validation against the project's
 release key, so catalog installation remains unavailable pending separate
